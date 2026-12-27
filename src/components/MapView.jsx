@@ -1510,13 +1510,22 @@ export default function MapView({
             <button type="button" className="map-feature-button map-feature-button-disabled"
               disabled aria-disabled="true" aria-pressed="false"
               title="Тепловая карта временно отключена — вернёмся к ней позже"
-              aria-label="Тепловая карта, временно отключена"><Flame size={16}/></button>
+              aria-label="Тепловая карта, временно отключена">
+              <Flame size={16} aria-hidden="true"/>
+              <span>Тепловая карта</span>
+            </button>
             <button type="button" className={"map-feature-button" + (showHistory ? " active" : "")}
               onClick={() => { setShowHistory(value => !value); setHistoryValue(null); setRequestedHistoryDay(null); setRandomNotice(''); }}
-              aria-pressed={showHistory} title="История посещений" aria-label="История посещений"><History size={16}/></button>
+              aria-pressed={showHistory} title="История посещений" aria-label="История посещений">
+              <History size={16} aria-hidden="true"/>
+              <span>История</span>
+            </button>
             <button type="button" className="map-feature-button"
               onClick={chooseRandomPlace} title="Случайный мак из выбранного фильтра"
-              aria-label="Случайный мак из выбранного фильтра"><Shuffle size={16}/></button>
+              aria-label="Случайный мак из выбранного фильтра">
+              <Shuffle size={16} aria-hidden="true"/>
+              <span>Случайно</span>
+            </button>
           </div>
           {randomNotice && <div className="mzs-map-random-notice" role="status">{randomNotice}</div>}
         </div>,
