@@ -33,7 +33,7 @@ const today = () => {
 // This only controls visibility of the admin entry; every API still enforces the server-side allowlist.
 const ADMIN_PANEL_UI_USER_IDS = new Set(['c0ee6761-5087-463f-a737-f99075a181e1']);
 // Public release stays in the 0.1 line; the last digit tracks small maintenance updates.
-const APP_DISPLAY_VERSION = '0.1.38';
+const APP_DISPLAY_VERSION = '0.1.39';
 
 const WINTER_GARLAND_LIGHTS = [
   { left: '8.5%', tone: 'ice', delay: '-0.6s' },
@@ -1057,6 +1057,17 @@ function RatingFilterDropdown({ value, onChange, disabled = false, disabledLabel
   );
 }
 
+function authRateLimitMessage(error) {
+  const details = [error?.code, error?.message].filter(Boolean).join(' ').toLowerCase();
+  if (/over_email_(?:send_)?rate_limit|email rate limit exceeded/.test(details)) {
+    return 'Отправка писем временно ограничена. Если письмо уже запрашивали, проверь «Входящие» и «Спам». Попробуй снова позже.';
+  }
+  if (Number(error?.status) === 429 || details.includes('over_request_rate_limit')) {
+    return 'Слишком много запросов за короткое время. Подожди немного и попробуй снова.';
+  }
+  return '';
+}
+
 function AuthScreen() {
   const [isSignup, setIsSignup] = useState(false);
   const [email, setEmail] = useState('');
@@ -1095,14 +1106,7 @@ function AuthScreen() {
       if (resetError) throw resetError;
       setMessage('Если аккаунт с этой почтой существует, письмо со ссылкой для сброса пароля отправлено.');
     } catch (resetError) {
-      const details = [resetError?.code, resetError?.message].filter(Boolean).join(' ').toLowerCase();
-      if (details.includes('over_email_send_rate_limit') || details.includes('email rate limit exceeded') || details.includes('over_email_rate_limit')) {
-        setError('Supabase временно ограничил отправку писем: на весь проект доступно только 2 письма в час через встроенную почту. Это общий лимит для входа, подтверждения регистрации и восстановления пароля. Повторные нажатия его не сбросят. Для нормальной работы нужно подключить собственный SMTP-сервис.');
-      } else if (details.includes('over_request_rate_limit')) {
-        setError('Слишком много запросов за короткое время. Подожди несколько минут и попробуй ещё раз.');
-      } else {
-        setError(resetError.message || 'Не удалось отправить письмо для сброса пароля.');
-      }
+      setError(authRateLimitMessage(resetError) || resetError?.message || 'Не удалось отправить письмо для сброса пароля.');
     } finally {
       setBusy(false);
     }
@@ -1146,7 +1150,10 @@ function AuthScreen() {
         const { error: authError } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
         if (authError) throw authError;
       }
-    } catch (err) { setError(err.message || 'Не получилось войти. Проверь данные.'); }
+    } catch (err) {
+      setError(authRateLimitMessage(err) || err?.message ||
+        (isSignup ? 'Не получилось зарегистрироваться. Проверь данные.' : 'Не получилось войти. Проверь данные.'));
+    }
     finally { setBusy(false); }
   }
 
