@@ -33,7 +33,7 @@ const today = () => {
 // This only controls visibility of the admin entry; every API still enforces the server-side allowlist.
 const ADMIN_PANEL_UI_USER_IDS = new Set(['c0ee6761-5087-463f-a737-f99075a181e1']);
 // Public release stays in the 0.1 line; the last digit tracks small maintenance updates.
-const APP_DISPLAY_VERSION = '0.1.35';
+const APP_DISPLAY_VERSION = '0.1.36';
 
 const WINTER_GARLAND_LIGHTS = [
   { left: '8.5%', tone: 'ice', delay: '-0.6s' },
@@ -1924,15 +1924,6 @@ function RestaurantRow({
   const status = mine && friend ? 'both' : mine ? 'mine' : friend ? 'friend' : 'planned';
   const placeRatings = ratings.filter(rating => rating.restaurant_id === place.id);
   const ratingAverage = getListRatingAverage(placeRatings, ratingMode, currentUserId, friendUserId);
-  const mineRated = placeRatings.some(rating => rating.user_id === currentUserId && getRatingAverage(rating) !== null);
-  const friendRated = placeRatings.some(rating => rating.user_id === friendUserId && getRatingAverage(rating) !== null);
-  const ratingSource = ratingMode === 'mine'
-    ? (mineRated ? 'Ты оценил' : '')
-    : ratingMode === 'friend'
-      ? (friendRated ? 'Друг оценил' : '')
-      : mineRated && friendRated
-        ? 'Оба оценили'
-        : mineRated ? 'Ты оценил' : friendRated ? 'Друг оценил' : '';
   return <button className={cx('restaurant-row', active && 'active')} onClick={onClick}>
     <div className={cx('place-thumb', status)} title={
       status === 'both' ? `Были оба · ${formatVisitCount(totalVisitCount)}` : status === 'mine' ? `Был(а) ты · ${formatVisitCount(totalVisitCount)}` : status === 'friend' ? `Был(а) друг · ${formatVisitCount(totalVisitCount)}` : 'В списке · ещё не посещали'
@@ -1944,10 +1935,9 @@ function RestaurantRow({
         {totalVisitCount > 0 && <span className="restaurant-row-visits" title={formatVisitCount(totalVisitCount)} aria-label={formatVisitCount(totalVisitCount)}>
           <RotateCcw size={10} aria-hidden="true"/><AnimatedNumber value={totalVisitCount}/>
         </span>}
-        {ratingAverage !== null && <>
-          <span className="restaurant-row-rating"><Star size={11} fill="currentColor"/><AnimatedNumber value={ratingAverage} decimals={1}/></span>
-          <span className="restaurant-row-rating-source">{ratingSource}</span>
-        </>}
+        {ratingAverage !== null && <span className="restaurant-row-rating">
+          <Star size={11} fill="currentColor"/><AnimatedNumber value={ratingAverage} decimals={1}/>
+        </span>}
       </div>}
     </div>
   </button>;
