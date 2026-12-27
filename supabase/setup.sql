@@ -1,22 +1,21 @@
--- МЗС: единый SQL для развёртывания нового проекта Supabase.
--- Откройте SQL Editor в чистом проекте и выполните ВЕСЬ файл одним запуском.
--- Не запускайте поверх уже работающей базы с данными.
---
--- Скрипт собирает актуальную схему приложения: базовые таблицы, общий каталог
--- мест, группы, личные посещения и оценки, исключения удалённых мест, безопасный
--- выход из групп, профили, приватные аватары, персональные цвета, RLS, RPC и
--- Realtime.
---
--- Миграция v7 уже включает изменения v5 и v6, поэтому они не дублируются здесь.
--- После этого файла не нужно запускать schema.sql или migrate-v*.sql отдельно.
---
--- Для существующей установки используйте только ещё не применённые миграции.
+-- МЗС. Установка в чистый проект Supabase, схема до v33 включительно.
+-- Выполните весь файл одной командой в SQL Editor.
+-- Файл собирается командой node scripts/generate-setup.js.
+-- v7 уже включает изменения v5 и v6.
+-- Для существующего проекта применяйте только пропущенные миграции по порядку.
 
+BEGIN;
 
+DO $setup$
+BEGIN
+  IF to_regclass('public.collections') IS NOT NULL
+     OR to_regclass('public.restaurant_catalog') IS NOT NULL THEN
+    RAISE EXCEPTION 'MZS is already installed. Apply pending migrations instead of setup.sql.';
+  END IF;
+END
+$setup$;
 
--- ============================================================================
--- supabase/schema.sql
--- ============================================================================
+-- schema.sql
 
 -- НАШИ МАКИ — Supabase schema
 -- Run the whole file once in Supabase SQL Editor.
@@ -151,21 +150,6 @@ revoke all on function public.join_collection(text, text) from public;
 grant execute on function public.create_collection(text, text) to authenticated;
 grant execute on function public.join_collection(text, text) to authenticated;
 
--- Device-specific Web Push subscriptions. Only server-side service role can access them.
-create table if not exists public.push_subscriptions (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  endpoint text not null unique,
-  subscription jsonb not null,
-  messages_enabled boolean not null default true,
-  activity_enabled boolean not null default false,
-  created_at timestamptz not null default now()
-);
-create index if not exists push_subscriptions_user_idx on public.push_subscriptions(user_id);
-alter table public.push_subscriptions enable row level security;
-revoke all on public.push_subscriptions from anon, authenticated;
-grant all on public.push_subscriptions to service_role;
-
 alter table public.collections enable row level security;
 alter table public.members enable row level security;
 alter table public.restaurants enable row level security;
@@ -252,11 +236,7 @@ exception when duplicate_object then null;
 when undefined_object then null;
 end $$;
 
-
-
--- ============================================================================
--- supabase/migrate-v3.sql
--- ============================================================================
+-- migrate-v3.sql
 
 -- НАШИ МАКИ v3: группы любого размера + общие рестораны и личные посещения.
 -- Для существующей базы запусти этот файл целиком как один запрос (DO-блок).
@@ -307,7 +287,6 @@ BEGIN
       restaurant_id uuid NOT NULL REFERENCES public.restaurant_catalog(id) ON DELETE CASCADE,
       user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
       visited_on date NOT NULL DEFAULT current_date,
-      visit_count integer NOT NULL DEFAULT 1 CHECK (visit_count BETWEEN 1 AND 999),
       note text NOT NULL DEFAULT '',
       created_at timestamptz NOT NULL DEFAULT now(),
       CONSTRAINT place_visits_user_restaurant_unique UNIQUE (restaurant_id, user_id)
@@ -570,11 +549,7 @@ BEGIN
 END
 $migration$;
 
-
-
--- ============================================================================
--- supabase/migrate-v4.sql
--- ============================================================================
+-- migrate-v4.sql
 
 -- v4: every group is a pair (the current user + at most one other person).
 -- Personal visits remain in place_visits and are shared across all groups
@@ -693,18 +668,14 @@ BEGIN
 END
 $migration$;
 
-
-
--- ============================================================================
--- supabase/migrate-v7.sql
--- ============================================================================
+-- migrate-v7.sql
 
 -- МЗС v7: fix group creation, carry only visited Macs, and unify personal impressions.
 -- Run this whole script once in Supabase SQL Editor after v3/v4.
 -- This migration includes the v6 ratings table and v5 group-local names, so it can
 -- also be used when v5 or v6 has not yet been applied.
 
-BEGIN;
+
 
 ALTER TABLE public.collection_places
   ADD COLUMN IF NOT EXISTS custom_name text NOT NULL DEFAULT 'Мак';
@@ -926,21 +897,13 @@ BEGIN
 END;
 $publication$;
 
-NOTIFY pgrst, 'reload schema';
-
-COMMIT;
-
-
-
--- ============================================================================
--- supabase/migrate-v8.sql
--- ============================================================================
+-- migrate-v8.sql
 
 -- МЗС v8: remember removed Macs so they never get auto-imported again.
 -- Also clean up links that v7 recreated in pre-existing groups from older visit rows.
 -- Run once after migrate-v7.sql in Supabase SQL Editor.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.place_exclusions (
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -1115,20 +1078,12 @@ $function$;
 REVOKE ALL ON FUNCTION public.join_collection(text, text) FROM public;
 GRANT EXECUTE ON FUNCTION public.join_collection(text, text) TO authenticated;
 
-NOTIFY pgrst, 'reload schema';
-
-COMMIT;
-
-
-
--- ============================================================================
--- supabase/migrate-v9.sql
--- ============================================================================
+-- migrate-v9.sql
 
 -- МЗС v9: safe group exit with ownership transfer.
 -- Run once after migrate-v8.sql. Personal visits and ratings are not deleted.
 
-BEGIN;
+
 
 CREATE OR REPLACE FUNCTION public.leave_collection(p_collection_id uuid)
 RETURNS text
@@ -1210,36 +1165,18 @@ $function$;
 REVOKE ALL ON FUNCTION public.leave_collection(uuid) FROM public;
 GRANT EXECUTE ON FUNCTION public.leave_collection(uuid) TO authenticated;
 
-NOTIFY pgrst, 'reload schema';
-
-COMMIT;
-
-
-
--- ============================================================================
--- supabase/migrate-v10.sql
--- ============================================================================
+-- migrate-v10.sql
 
 -- МЗС v10: private profile avatars and a lightweight database activity endpoint.
 -- Run once after migrate-v9.sql. Existing visits, ratings and group data are not changed.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.user_profiles (
   user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-  display_name text,
   avatar_path text,
-  cover_path text,
-  status_text text NOT NULL DEFAULT '',
-  status_emoji text NOT NULL DEFAULT '💬',
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-
-ALTER TABLE public.user_profiles
-  ADD COLUMN IF NOT EXISTS display_name text,
-  ADD COLUMN IF NOT EXISTS cover_path text,
-  ADD COLUMN IF NOT EXISTS status_text text NOT NULL DEFAULT '',
-  ADD COLUMN IF NOT EXISTS status_emoji text NOT NULL DEFAULT '💬';
 
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
 
@@ -1297,10 +1234,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.user_profiles TO authenticated;
 
 -- Private bucket: signed URLs are created only after group membership is checked.
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-VALUES ('avatars', 'avatars', false, 4194304, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+VALUES ('avatars', 'avatars', false, 1048576, ARRAY['image/jpeg', 'image/png', 'image/webp'])
 ON CONFLICT (id) DO UPDATE
 SET public = false,
-    file_size_limit = 4194304,
+    file_size_limit = 1048576,
     allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp'];
 
 DROP POLICY IF EXISTS "group members can read profile avatars" ON storage.objects;
@@ -1313,7 +1250,7 @@ CREATE POLICY "group members can read profile avatars"
     AND EXISTS (
       SELECT 1
       FROM public.user_profiles AS profile
-      WHERE (profile.avatar_path = storage.objects.name OR profile.cover_path = storage.objects.name)
+      WHERE profile.avatar_path = storage.objects.name
         AND public.can_view_user_avatar(profile.user_id)
     )
   );
@@ -1352,17 +1289,6 @@ CREATE POLICY "users can delete own profile avatar"
     AND (storage.foldername(name))[1] = auth.uid()::text
   );
 
-
-DROP POLICY IF EXISTS "users can read own profile avatar objects" ON storage.objects;
-CREATE POLICY "users can read own profile avatar objects"
-  ON storage.objects
-  FOR SELECT
-  TO authenticated
-  USING (
-    bucket_id = 'avatars'
-    AND (storage.foldername(name))[1] = auth.uid()::text
-  );
-
 -- This function returns no personal data. A daily Vercel schedule uses it
 -- to make a small, real database request and reduce the risk of Free auto-pause.
 CREATE OR REPLACE FUNCTION public.mzs_keepalive()
@@ -1389,20 +1315,12 @@ BEGIN
 END;
 $publication$;
 
-NOTIFY pgrst, 'reload schema';
-
-COMMIT;
-
-
-
--- ============================================================================
--- supabase/migrate-v11.sql
--- ============================================================================
+-- migrate-v11.sql
 
 -- МЗС v11: stable identity colors for accounts and average colors for groups.
 -- Run once after migrate-v10.sql. Existing data and avatar objects are preserved.
 
-BEGIN;
+
 
 ALTER TABLE public.user_profiles
   ADD COLUMN IF NOT EXISTS color_hex text;
@@ -1438,17 +1356,9 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 BEGIN
-  INSERT INTO public.user_profiles (user_id, color_hex, display_name)
-  VALUES (
-    NEW.id,
-    public.mzs_default_member_color(NEW.id),
-    NULLIF(BTRIM(NEW.raw_user_meta_data->>'display_name'), '')
-  )
-  ON CONFLICT (user_id) DO UPDATE
-  SET display_name = COALESCE(
-    NULLIF(public.user_profiles.display_name, ''),
-    EXCLUDED.display_name
-  );
+  INSERT INTO public.user_profiles (user_id, color_hex)
+  VALUES (NEW.id, public.mzs_default_member_color(NEW.id))
+  ON CONFLICT (user_id) DO NOTHING;
   RETURN NEW;
 END;
 $function$;
@@ -1462,24 +1372,13 @@ CREATE TRIGGER on_auth_user_created_mzs_profile
   FOR EACH ROW
   EXECUTE FUNCTION public.mzs_create_user_profile();
 
-NOTIFY pgrst, 'reload schema';
-
-COMMIT;
-
- 
--- Готово. Обновляем кеш схемы PostgREST после установки.
-NOTIFY pgrst, 'reload schema';
-
-
--- ============================================================================
--- supabase/migrate-v12.sql
--- ============================================================================
+-- migrate-v12.sql
 
 -- МЗС v12: персональные сохранения маков и история активности.
 -- Выполнить один раз после migrate-v11.sql в SQL Editor Supabase.
 -- Существующие посещения, оценки и адреса сохраняются.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.collection_place_saves (
   collection_id uuid NOT NULL REFERENCES public.collections(id) ON DELETE CASCADE,
@@ -1676,7 +1575,7 @@ CREATE TABLE IF NOT EXISTS public.collection_activity (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   collection_id uuid NOT NULL REFERENCES public.collections(id) ON DELETE CASCADE,
   actor_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  event_type text NOT NULL CHECK (event_type IN ('place_added','place_removed','impression_saved','place_updated','favorite_added','favorite_removed')),
+  event_type text NOT NULL CHECK (event_type IN ('place_added','place_removed','impression_saved','place_updated')),
   restaurant_id uuid REFERENCES public.restaurant_catalog(id) ON DELETE SET NULL,
   place_name text NOT NULL DEFAULT 'Мак',
   location_snapshot text NOT NULL DEFAULT '',
@@ -1714,20 +1613,13 @@ BEGIN
 END;
 $publication$;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
-
-
-
--- ============================================================================
--- supabase/migrate-v13.sql
--- ============================================================================
+-- migrate-v13.sql
 
 -- МЗС v13: общий чат группы.
 -- Выполнить один раз после migrate-v12.sql в SQL Editor Supabase.
 -- История сообщений доступна только участникам соответствующей группы.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.group_messages (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1771,19 +1663,12 @@ BEGIN
 END;
 $publication$;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
-
-
--- ============================================================================
--- ============================================================================
--- supabase/migrate-v14.sql: direct messages and isolated collection-place edits
--- ============================================================================
+-- migrate-v14.sql
 
 -- МЗС v14: личные сообщения между участниками групп пользователя.
 -- Выполнить один раз после migrate-v13.sql в SQL Editor Supabase.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.direct_messages (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1834,7 +1719,185 @@ END;
 $publication$;
 
 
--- Change the authenticated user's display name in every group they belong to.
+
+
+
+-- Collection-local copy on edit: only this collection is relinked, while all
+-- members' visits, ratings and personal saves are copied transactionally.
+CREATE OR REPLACE FUNCTION public.fork_collection_place(
+  p_collection_id uuid,
+  p_restaurant_id uuid,
+  p_place jsonb,
+  p_custom_name text DEFAULT 'Мак'
+)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $function$
+DECLARE
+  v_new_id uuid := gen_random_uuid();
+  v_source text;
+  v_source_id text;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Нужно войти в аккаунт';
+  END IF;
+
+  IF NOT public.is_collection_member(p_collection_id) THEN
+    RAISE EXCEPTION 'Нет доступа к этой группе';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.collection_places cp
+    WHERE cp.collection_id = p_collection_id
+      AND cp.restaurant_id = p_restaurant_id
+  ) THEN
+    RAISE EXCEPTION 'Мак не найден в выбранной группе';
+  END IF;
+
+  IF p_place IS NULL OR jsonb_typeof(p_place) <> 'object' THEN
+    RAISE EXCEPTION 'Некорректные данные мака';
+  END IF;
+
+  v_source := coalesce(nullif(p_place->>'source', ''), 'manual');
+  v_source_id := coalesce(nullif(p_place->>'source_id', ''), 'fork')
+    || ':group-copy:' || p_collection_id::text || ':' || gen_random_uuid()::text;
+
+  INSERT INTO public.restaurant_catalog (
+    id, source, source_id, name, city, region, address, lat, lng, note,
+    osm_type, osm_id, metadata, created_at, updated_at
+  ) VALUES (
+    v_new_id,
+    v_source,
+    v_source_id,
+    coalesce(nullif(trim(p_place->>'name'), ''), 'Вкусно — и точка'),
+    coalesce(p_place->>'city', ''),
+    coalesce(p_place->>'region', ''),
+    coalesce(p_place->>'address', ''),
+    nullif(p_place->>'lat', '')::double precision,
+    nullif(p_place->>'lng', '')::double precision,
+    coalesce(p_place->>'note', ''),
+    nullif(p_place->>'osm_type', ''),
+    nullif(p_place->>'osm_id', '')::bigint,
+    coalesce(p_place->'metadata', '{}'::jsonb),
+    now(), now()
+  );
+
+  INSERT INTO public.place_visits (restaurant_id, user_id, visited_on, note, created_at)
+  SELECT v_new_id, pv.user_id, pv.visited_on, coalesce(pv.note, ''), pv.created_at
+  FROM public.place_visits pv
+  JOIN public.members gm
+    ON gm.collection_id = p_collection_id
+   AND gm.user_id = pv.user_id
+  WHERE pv.restaurant_id = p_restaurant_id
+  ON CONFLICT (restaurant_id, user_id) DO NOTHING;
+
+  INSERT INTO public.place_ratings (restaurant_id, user_id, room, location, food, vibe, updated_at)
+  SELECT v_new_id, pr.user_id, pr.room, pr.location, pr.food, pr.vibe, pr.updated_at
+  FROM public.place_ratings pr
+  JOIN public.members gm
+    ON gm.collection_id = p_collection_id
+   AND gm.user_id = pr.user_id
+  WHERE pr.restaurant_id = p_restaurant_id
+  ON CONFLICT (restaurant_id, user_id) DO NOTHING;
+
+  INSERT INTO public.collection_place_saves (collection_id, restaurant_id, user_id, created_at)
+  SELECT cps.collection_id, v_new_id, cps.user_id, cps.created_at
+  FROM public.collection_place_saves cps
+  WHERE cps.collection_id = p_collection_id
+    AND cps.restaurant_id = p_restaurant_id
+  ON CONFLICT (collection_id, restaurant_id, user_id) DO NOTHING;
+
+  UPDATE public.collection_places
+  SET restaurant_id = v_new_id,
+      custom_name = coalesce(nullif(trim(p_custom_name), ''), 'Мак')
+  WHERE collection_id = p_collection_id
+    AND restaurant_id = p_restaurant_id;
+
+  RETURN v_new_id;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.fork_collection_place(uuid, uuid, jsonb, text) FROM public;
+GRANT EXECUTE ON FUNCTION public.fork_collection_place(uuid, uuid, jsonb, text) TO authenticated;
+
+-- migrate-v15.sql
+
+-- МЗС v15: отключить копирование мака при редактировании.
+-- Координаты и адрес существующего мака больше не меняются из интерфейса.
+-- Выполнить один раз после migrate-v14.sql в SQL Editor Supabase.
+
+DROP FUNCTION IF EXISTS public.fork_collection_place(uuid, uuid, jsonb, text);
+
+-- migrate-v16.sql
+
+-- МЗС v16: fix avatar Storage upsert permissions and allow changing the display name.
+-- Run once after migrate-v15.sql (and after v10/v11 if those migrations are still missing).
+
+
+
+-- Storage upsert requires SELECT as well as INSERT and UPDATE.
+DROP POLICY IF EXISTS "users can read own profile avatar objects" ON storage.objects;
+CREATE POLICY "users can read own profile avatar objects"
+  ON storage.objects
+  FOR SELECT
+  TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "users can upload own profile avatar" ON storage.objects;
+CREATE POLICY "users can upload own profile avatar"
+  ON storage.objects
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "users can replace own profile avatar" ON storage.objects;
+CREATE POLICY "users can replace own profile avatar"
+  ON storage.objects
+  FOR UPDATE
+  TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  )
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "users can delete own profile avatar" ON storage.objects;
+CREATE POLICY "users can delete own profile avatar"
+  ON storage.objects
+  FOR DELETE
+  TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+-- Keep the profile row writable by its owner (including accounts created before v11).
+DROP POLICY IF EXISTS "users can create own profile" ON public.user_profiles;
+CREATE POLICY "users can create own profile"
+  ON public.user_profiles
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "users can update own profile" ON public.user_profiles;
+CREATE POLICY "users can update own profile"
+  ON public.user_profiles
+  FOR UPDATE
+  TO authenticated
+  USING (user_id = auth.uid())
+  WITH CHECK (user_id = auth.uid());
+
 CREATE OR REPLACE FUNCTION public.update_my_display_name(p_display_name text)
 RETURNS integer
 LANGUAGE plpgsql
@@ -1867,15 +1930,141 @@ $function$;
 REVOKE ALL ON FUNCTION public.update_my_display_name(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.update_my_display_name(text) TO authenticated;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
+-- migrate-v17.sql
 
+-- МЗС v17: account-wide display names and reliable profile-avatar map markers.
+-- Run once after migrate-v16.sql. No group/place/visit data is deleted.
+
+
+
+ALTER TABLE public.user_profiles
+  ADD COLUMN IF NOT EXISTS display_name text;
+
+-- Backfill each account's canonical name from its most recently joined group.
+UPDATE public.user_profiles AS profile
+SET display_name = COALESCE(
+  NULLIF(BTRIM(profile.display_name), ''),
+  NULLIF(BTRIM(auth_user.raw_user_meta_data->>'display_name'), ''),
+  NULLIF((
+    SELECT member.display_name
+    FROM public.members AS member
+    WHERE member.user_id = profile.user_id
+    ORDER BY member.joined_at DESC NULLS LAST
+    LIMIT 1
+  ), ''),
+  NULLIF(split_part(auth_user.email, '@', 1), '')
+)
+FROM auth.users AS auth_user
+WHERE auth_user.id = profile.user_id
+  AND NULLIF(BTRIM(profile.display_name), '') IS NULL;
+
+-- New registrations store the account name from auth user metadata exactly once.
+CREATE OR REPLACE FUNCTION public.mzs_create_user_profile()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+BEGIN
+  INSERT INTO public.user_profiles (user_id, color_hex, display_name)
+  VALUES (
+    NEW.id,
+    public.mzs_default_member_color(NEW.id),
+    NULLIF(BTRIM(NEW.raw_user_meta_data->>'display_name'), '')
+  )
+  ON CONFLICT (user_id) DO UPDATE
+  SET display_name = COALESCE(
+    NULLIF(public.user_profiles.display_name, ''),
+    EXCLUDED.display_name
+  );
+  RETURN NEW;
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created_mzs_profile ON auth.users;
+CREATE TRIGGER on_auth_user_created_mzs_profile
+  AFTER INSERT ON auth.users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.mzs_create_user_profile();
+
+-- Update both the canonical profile and legacy group copies for old screens/RPCs.
+CREATE OR REPLACE FUNCTION public.update_my_display_name(p_display_name text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_name text := btrim(regexp_replace(coalesce(p_display_name, ''), '\s+', ' ', 'g'));
+  v_updated integer;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF v_name = '' THEN
+    RAISE EXCEPTION 'Display name cannot be empty';
+  END IF;
+  IF char_length(v_name) > 24 THEN
+    RAISE EXCEPTION 'Display name must be 24 characters or fewer';
+  END IF;
+
+  INSERT INTO public.user_profiles (user_id, display_name)
+  VALUES (auth.uid(), v_name)
+  ON CONFLICT (user_id) DO UPDATE SET display_name = EXCLUDED.display_name;
+
+  UPDATE public.members
+  SET display_name = v_name
+  WHERE user_id = auth.uid();
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  RETURN v_updated;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.update_my_display_name(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.update_my_display_name(text) TO authenticated;
+
+-- migrate-v18.sql
+
+-- МЗС v18: подписки Web Push для отдельных устройств.
+-- Выполнить один раз после migrate-v17.sql в Supabase SQL Editor.
+-- Таблица закрыта RLS; доступ к ней есть только у серверной функции с service role.
+
+
+
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null unique,
+  subscription jsonb not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists push_subscriptions_user_idx
+  on public.push_subscriptions(user_id);
+
+alter table public.push_subscriptions enable row level security;
+revoke all on public.push_subscriptions from anon, authenticated;
+grant all on public.push_subscriptions to service_role;
+
+-- migrate-v19.sql
+
+-- МЗС v19: независимые настройки Web Push для сообщений и истории активности.
+-- Выполнить один раз после migrate-v18.sql в Supabase SQL Editor.
+
+
+
+alter table public.push_subscriptions
+  add column if not exists messages_enabled boolean not null default true,
+  add column if not exists activity_enabled boolean not null default false;
+
+-- migrate-v20.sql
 
 -- МЗС v20: ответы, карточки маков, редактирование и мягкое удаление сообщений.
 -- Выполнить один раз после migrate-v19.sql в Supabase SQL Editor.
 -- Старые сообщения сохраняются; новые поля получают безопасные значения по умолчанию.
 
-BEGIN;
+
 
 ALTER TABLE public.group_messages
   ADD COLUMN IF NOT EXISTS reply_to_id uuid,
@@ -1957,15 +2146,13 @@ GRANT UPDATE ON public.direct_messages TO authenticated;
 ALTER TABLE public.group_messages REPLICA IDENTITY FULL;
 ALTER TABLE public.direct_messages REPLICA IDENTITY FULL;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
-
+-- migrate-v21.sql
 
 -- МЗС v21: индивидуальные отметки прочтения для групповых и личных диалогов.
 -- Выполнить один раз после migrate-v20.sql в Supabase SQL Editor.
 -- До даты миграции существующая история считается прочитанной, чтобы не создавать ложный backlog.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.chat_read_states (
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -2043,14 +2230,12 @@ $function$;
 REVOKE ALL ON FUNCTION public.mark_chat_read(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.mark_chat_read(text) TO authenticated;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
-
+-- migrate-v22.sql
 
 -- МЗС v22: точный курсор прочтения чата.
 -- Выполнить один раз после migrate-v21.sql в Supabase SQL Editor.
 
-BEGIN;
+
 
 ALTER TABLE public.chat_read_states
   ADD COLUMN IF NOT EXISTS read_cursor_version smallint NOT NULL DEFAULT 2;
@@ -2097,15 +2282,13 @@ $function$;
 REVOKE ALL ON FUNCTION public.mark_chat_read_through(text, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.mark_chat_read_through(text, timestamptz) TO authenticated;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
-
+-- migrate-v23.sql
 
 -- МЗС v23: одна персональная WebP-фотография на пользователя и мак.
 -- Выполнить один раз после migrate-v22.sql в Supabase SQL Editor.
 -- Storage отклоняет оригиналы и любые файлы больше 12 КБ.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.place_card_images (
   restaurant_id uuid NOT NULL REFERENCES public.restaurant_catalog(id) ON DELETE CASCADE,
@@ -2233,9 +2416,326 @@ CREATE POLICY "users can delete own place card image files"
     )
   );
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
+-- migrate-v24.sql
 
+-- МЗС v24: кастомный статус профиля и единое более качественное фото профиля.
+-- Выполнить один раз после migrate-v23.sql в Supabase SQL Editor.
+-- Данные маков, посещений, оценок и старые аватары не затрагиваются.
+
+
+
+ALTER TABLE public.user_profiles
+  ADD COLUMN IF NOT EXISTS status_text text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS status_emoji text NOT NULL DEFAULT '💬';
+
+-- Profile photo is shared by the avatar and the profile cover, so keep one
+-- moderately high-resolution image per account instead of tiny thumbnails.
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('avatars', 'avatars', false, 2097152, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO UPDATE
+SET public = false,
+    file_size_limit = 2097152,
+    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp'];
+
+-- migrate-v25.sql
+
+-- МЗС v25: отдельная обложка профиля и устойчивые настройки Web Push.
+-- Выполнить один раз после migrate-v24.sql в Supabase SQL Editor.
+-- Посещения, оценки, личные заметки и уже загруженные аватары не изменяются.
+
+
+
+ALTER TABLE public.user_profiles
+  ADD COLUMN IF NOT EXISTS cover_path text;
+
+-- Аватары и обложки хранятся в одном приватном bucket разными версиями файлов.
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('avatars', 'avatars', false, 4194304, ARRAY['image/jpeg', 'image/png', 'image/webp'])
+ON CONFLICT (id) DO UPDATE
+SET public = false,
+    file_size_limit = 4194304,
+    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp'];
+
+DROP POLICY IF EXISTS "group members can read profile avatars" ON storage.objects;
+CREATE POLICY "group members can read profile avatars"
+  ON storage.objects
+  FOR SELECT
+  TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND EXISTS (
+      SELECT 1
+      FROM public.user_profiles AS profile
+      WHERE (profile.avatar_path = storage.objects.name OR profile.cover_path = storage.objects.name)
+        AND public.can_view_user_avatar(profile.user_id)
+    )
+  );
+
+-- Совместимость с проектами, где таблица осталась на структуре migrate-v18.
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  endpoint text NOT NULL UNIQUE,
+  subscription jsonb NOT NULL,
+  messages_enabled boolean NOT NULL DEFAULT true,
+  activity_enabled boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.push_subscriptions
+  ADD COLUMN IF NOT EXISTS messages_enabled boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS activity_enabled boolean NOT NULL DEFAULT false;
+
+CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx
+  ON public.push_subscriptions(user_id);
+
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.push_subscriptions FROM anon, authenticated;
+GRANT ALL ON public.push_subscriptions TO service_role;
+
+-- migrate-v26.sql
+
+-- МЗС v26: счётчик повторных посещений для личных отметок.
+-- Выполнить один раз в Supabase SQL Editor после предыдущих миграций.
+-- Старые записи сохраняются и получают значение 1 по умолчанию.
+
+
+ALTER TABLE public.place_visits
+  ADD COLUMN IF NOT EXISTS visit_count integer NOT NULL DEFAULT 1;
+ALTER TABLE public.place_visits
+  DROP CONSTRAINT IF EXISTS place_visits_visit_count_check;
+ALTER TABLE public.place_visits
+  ADD CONSTRAINT place_visits_visit_count_check
+  CHECK (visit_count BETWEEN 1 AND 999);
+COMMENT ON COLUMN public.place_visits.visit_count IS
+  'Total number of visits by this user to this place; older rows default to one.';
+
+-- migrate-v27.sql
+
+-- МЗС v27: активные сессии и серверные размеры Supabase для админ-панели.
+-- Выполнить один раз в Supabase SQL Editor после migrate-v26.sql.
+-- Клиент пишет heartbeat только для собственной сессии.
+-- Глобальную статистику читает сервер с service_role.
+
+
+
+CREATE TABLE IF NOT EXISTS public.app_usage_sessions (
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  session_key uuid NOT NULL,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  active_seconds bigint NOT NULL DEFAULT 0 CHECK (active_seconds >= 0),
+  PRIMARY KEY (user_id, session_key)
+);
+
+CREATE INDEX IF NOT EXISTS app_usage_sessions_last_seen_idx
+  ON public.app_usage_sessions (last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS app_usage_sessions_user_idx
+  ON public.app_usage_sessions (user_id);
+
+ALTER TABLE public.app_usage_sessions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.app_usage_sessions FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.app_usage_sessions TO service_role;
+
+CREATE OR REPLACE FUNCTION public.mzs_record_usage_heartbeat(p_session_key uuid)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_user_id uuid := auth.uid();
+  v_now timestamptz := clock_timestamp();
+BEGIN
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF p_session_key IS NULL THEN
+    RAISE EXCEPTION 'Session key is required';
+  END IF;
+
+  INSERT INTO public.app_usage_sessions (
+    user_id, session_key, started_at, last_seen_at, active_seconds
+  )
+  VALUES (v_user_id, p_session_key, v_now, v_now, 0)
+  ON CONFLICT (user_id, session_key)
+  DO UPDATE SET
+    active_seconds = public.app_usage_sessions.active_seconds +
+      LEAST(GREATEST(EXTRACT(EPOCH FROM (v_now - public.app_usage_sessions.last_seen_at))::bigint, 0), 90),
+    last_seen_at = v_now;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.mzs_record_usage_heartbeat(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.mzs_record_usage_heartbeat(uuid) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.mzs_admin_system_metrics()
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, storage, pg_temp
+AS $function$
+  SELECT jsonb_build_object(
+    'database_size_bytes', pg_database_size(current_database()),
+    'storage_file_count', (SELECT count(*) FROM storage.objects),
+    'storage_size_bytes', (
+      SELECT COALESCE(SUM(
+        CASE
+          WHEN COALESCE(metadata->>'size', '') ~ '^[0-9]+$'
+            THEN (metadata->>'size')::bigint
+          ELSE 0
+        END
+      ), 0)
+      FROM storage.objects
+    ),
+    'storage_by_bucket', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'bucket_id', bucket_id,
+        'file_count', file_count,
+        'size_bytes', size_bytes
+      ) ORDER BY bucket_id)
+      FROM (
+        SELECT bucket_id, count(*) AS file_count,
+          COALESCE(SUM(
+            CASE
+              WHEN COALESCE(metadata->>'size', '') ~ '^[0-9]+$'
+                THEN (metadata->>'size')::bigint
+              ELSE 0
+            END
+          ), 0) AS size_bytes
+        FROM storage.objects
+        GROUP BY bucket_id
+      ) AS buckets
+    ), '[]'::jsonb)
+  );
+$function$;
+
+REVOKE ALL ON FUNCTION public.mzs_admin_system_metrics() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mzs_admin_system_metrics() TO service_role;
+
+-- migrate-v28.sql
+
+-- МЗС v28: избранные маки на пользователя.
+-- Любой участник группы видит сердечки остальных участников, но управлять
+-- может только собственным списком избранного.
+-- Выполнить один раз в Supabase SQL Editor после migrate-v27.sql.
+
+
+
+CREATE TABLE IF NOT EXISTS public.place_favorites (
+  restaurant_id uuid NOT NULL REFERENCES public.restaurant_catalog(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (restaurant_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS place_favorites_user_idx
+  ON public.place_favorites(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS place_favorites_restaurant_idx
+  ON public.place_favorites(restaurant_id);
+
+ALTER TABLE public.place_favorites ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.place_favorites FROM PUBLIC, anon;
+GRANT SELECT, INSERT, DELETE ON public.place_favorites TO authenticated;
+
+DROP POLICY IF EXISTS "group members can view place favorites" ON public.place_favorites;
+CREATE POLICY "group members can view place favorites"
+  ON public.place_favorites FOR SELECT TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.collection_places AS cp
+      WHERE cp.restaurant_id = place_favorites.restaurant_id
+        AND public.is_collection_member(cp.collection_id)
+    )
+  );
+
+DROP POLICY IF EXISTS "users can add own place favorites" ON public.place_favorites;
+CREATE POLICY "users can add own place favorites"
+  ON public.place_favorites FOR INSERT TO authenticated
+  WITH CHECK (
+    user_id = auth.uid()
+    AND EXISTS (
+      SELECT 1
+      FROM public.collection_places AS cp
+      WHERE cp.restaurant_id = place_favorites.restaurant_id
+        AND public.is_collection_member(cp.collection_id)
+    )
+  );
+
+DROP POLICY IF EXISTS "users can remove own place favorites" ON public.place_favorites;
+CREATE POLICY "users can remove own place favorites"
+  ON public.place_favorites FOR DELETE TO authenticated
+  USING (user_id = auth.uid());
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.place_favorites;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN undefined_object THEN NULL;
+END $$;
+
+-- migrate-v29.sql
+
+-- МЗС v29: разрешить добавление/удаление избранного в истории активности.
+-- Выполнить один раз после migrate-v28.sql в Supabase SQL Editor.
+-- Также восстанавливает в истории текущие избранные места из их даты created_at.
+
+
+
+ALTER TABLE public.collection_activity
+  DROP CONSTRAINT IF EXISTS collection_activity_event_type_check;
+
+ALTER TABLE public.collection_activity
+  ADD CONSTRAINT collection_activity_event_type_check
+  CHECK (event_type IN (
+    'place_added',
+    'place_removed',
+    'impression_saved',
+    'place_updated',
+    'favorite_added',
+    'favorite_removed'
+  ));
+
+-- Старые попытки записи не проходили CHECK constraint. Для текущих избранных
+-- мест можно восстановить событие добавления по точной дате place_favorites.created_at.
+INSERT INTO public.collection_activity (
+  collection_id,
+  actor_id,
+  event_type,
+  restaurant_id,
+  place_name,
+  location_snapshot,
+  details,
+  created_at
+)
+SELECT
+  cp.collection_id,
+  pf.user_id,
+  'favorite_added',
+  pf.restaurant_id,
+  COALESCE(NULLIF(BTRIM(cp.custom_name), ''), 'Мак'),
+  '',
+  jsonb_build_object('favorite', true, 'backfilled', true),
+  pf.created_at
+FROM public.place_favorites AS pf
+JOIN public.collection_places AS cp
+  ON cp.restaurant_id = pf.restaurant_id
+JOIN public.members AS m
+  ON m.collection_id = cp.collection_id
+ AND m.user_id = pf.user_id
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM public.collection_activity AS ca
+  WHERE ca.collection_id = cp.collection_id
+    AND ca.actor_id = pf.user_id
+    AND ca.restaurant_id = pf.restaurant_id
+    AND ca.event_type = 'favorite_added'
+);
+
+-- migrate-v30.sql
 
 -- МЗС v30: календарные записи отдельных дней посещения.
 -- Выполнить один раз после migrate-v29.sql в Supabase SQL Editor.
@@ -2243,7 +2743,7 @@ COMMIT;
 -- Для старых данных восстанавливается только известная дата первого посещения;
 -- даты прежних повторов не выдумываются.
 
-BEGIN;
+
 
 CREATE TABLE IF NOT EXISTS public.place_visit_days (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2491,13 +2991,13 @@ SELECT restaurant_id, user_id, visited_on, 1, true
 FROM public.place_visits
 ON CONFLICT (restaurant_id, user_id, visited_on) DO NOTHING;
 
-NOTIFY pgrst, 'reload schema';
-COMMIT;
+-- migrate-v31.sql
+
+-- МЗС v31: глобальные настройки внешнего оформления.
+-- Выполнить один раз в Supabase SQL Editor на существующей базе.
+-- Новогодняя тема по умолчанию выключена. Переключать её может только администратор через Worker.
 
 
--- ============================================================================
--- supabase/migrate-v31.sql
--- ============================================================================
 
 -- МЗС v31: глобальные настройки внешнего оформления.
 -- Новогодняя тема управляется администратором и синхронизируется у всех пользователей.
@@ -2532,14 +3032,13 @@ EXCEPTION
   WHEN undefined_object THEN NULL;
 END $$;
 
-NOTIFY pgrst, 'reload schema';
+-- migrate-v32.sql
 
--- supabase/migrate-v32.sql
 -- МЗС v32: глобальный выбор одной из десяти форм новогодней гирлянды.
 -- Выполнить один раз в Supabase SQL Editor. Выбор хранится в общей строке настроек
 -- и автоматически синхронизируется со всеми открытыми приложениями через Realtime.
 
-BEGIN;
+
 
 ALTER TABLE public.global_app_settings
   ADD COLUMN IF NOT EXISTS garland_variant smallint NOT NULL DEFAULT 1;
@@ -2566,12 +3065,7 @@ BEGIN
   END IF;
 END $$;
 
-NOTIFY pgrst, 'reload schema';
-
-COMMIT;
-
--- supabase/migrate-v33.sql
-BEGIN;
+-- migrate-v33.sql
 
 -- Some installations made with the old setup.sql lack these objects.
 
@@ -2663,7 +3157,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.update_my_display_name(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.update_my_display_name(text) TO authenticated;
 
-NOTIFY pgrst, 'reload schema';
+
 
 -- Compatibility with v27.
 CREATE TABLE IF NOT EXISTS public.app_usage_sessions (
@@ -2761,7 +3255,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.mzs_admin_system_metrics() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.mzs_admin_system_metrics() TO service_role;
 
-NOTIFY pgrst, 'reload schema';
+
 
 -- Compatibility with v28.
 CREATE TABLE IF NOT EXISTS public.place_favorites (
@@ -2818,7 +3312,7 @@ EXCEPTION
   WHEN undefined_object THEN NULL;
 END $$;
 
-NOTIFY pgrst, 'reload schema';
+
 
 
 CREATE TABLE IF NOT EXISTS public.personal_place_saves (

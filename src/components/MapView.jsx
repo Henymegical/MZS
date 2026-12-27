@@ -1154,22 +1154,10 @@ export default function MapView({
   }, [historyPlayback, isPlayingHistory, showHistory, mapReady, pickMode, adminMode, historyMin, historyRangeMax]);
   const historyPlaceIds = useMemo(() => {
     if (!showHistory) return null;
-    const visibleVisitedIds = new Set(historyRecords.filter(visit =>
+    return new Set(historyRecords.filter(visit =>
       Math.floor(Date.parse(visit.visited_on + 'T00:00:00Z') / 86400000) <= activeHistoryDay
     ).map(visit => visit.restaurant_id));
-    if (activeFilter === 'all' || activeFilter === 'unvisited') {
-      // Never-visited places are gray recommendations in both the full map
-      // history and the "Не был" filter. They are points only, never route stops.
-      const groupMemberIds = new Set([currentUserId, ...members.map(member => member.user_id)].filter(Boolean));
-      const visitedByGroupIds = new Set((visits || [])
-        .filter(visit => groupMemberIds.has(visit.user_id))
-        .map(visit => visit.restaurant_id));
-      categoryRestaurants.forEach(place => {
-        if (!visitedByGroupIds.has(place.id)) visibleVisitedIds.add(place.id);
-      });
-    }
-    return visibleVisitedIds;
-  }, [showHistory, activeFilter, categoryRestaurants, historyRecords, activeHistoryDay, visits, members, currentUserId]);
+  }, [showHistory, historyRecords, activeHistoryDay]);
 
   useEffect(() => {
     onHistoryVisiblePlacesChange?.(historyPlaceIds ? [...historyPlaceIds] : null);

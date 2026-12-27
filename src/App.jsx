@@ -33,7 +33,8 @@ const today = () => {
 // This only controls visibility of the admin entry; every API still enforces the server-side allowlist.
 const ADMIN_PANEL_UI_USER_IDS = new Set(['c0ee6761-5087-463f-a737-f99075a181e1']);
 // Public release stays in the 0.1 line; the last digit tracks small maintenance updates.
-const APP_DISPLAY_VERSION = '0.1.39';
+const APP_DISPLAY_VERSION = '0.2.1';
+const SIGNUP_NAME_EXAMPLES = ['Саша', 'Макс', 'Лера', 'Миша', 'Даша', 'Кирилл', 'Аня', 'Никита'];
 
 const WINTER_GARLAND_LIGHTS = [
   { left: '8.5%', tone: 'ice', delay: '-0.6s' },
@@ -1073,6 +1074,9 @@ function AuthScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [accountName, setAccountName] = useState('');
+  const [signupNameExample] = useState(() =>
+    SIGNUP_NAME_EXAMPLES[Math.floor(Math.random() * SIGNUP_NAME_EXAMPLES.length)]
+  );
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -1177,7 +1181,7 @@ function AuthScreen() {
         <form onSubmit={submit} className="auth-fields">
           {isSignup && <label>Как тебя называть
             <input type="text" autoComplete="nickname" required maxLength={24}
-              placeholder="Например, Егор" value={accountName}
+              placeholder={`Например, ${signupNameExample}`} value={accountName}
               onChange={event => setAccountName(event.target.value)} />
           </label>}
           <label>Электронная почта<input type="email" autoComplete="email" required placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} /></label>
@@ -6708,7 +6712,14 @@ useEffect(() => {
           />
         </div>
 
-        <div className="search-box"><Search size={16} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Поиск по адресу…" /><button type="button" onClick={() => setSearch('')} aria-label="Очистить поиск" style={{display: search ? 'grid' : 'none'}}>×</button></div>
+        <div className="search-box">
+          <Search size={16} aria-hidden="true"/>
+          <input value={search} onChange={event => setSearch(event.target.value)}
+            placeholder="Поиск по адресу…" aria-label="Поиск по адресу"/>
+          {search && <button type="button" onClick={() => setSearch('')} aria-label="Очистить поиск">
+            <X size={14} aria-hidden="true"/>
+          </button>}
+        </div>
 
         <div className="list-label"><span>РЕСТОРАНЫ</span><span>{historyFilteredRestaurants.length}</span></div>
         <div className="restaurant-list">
