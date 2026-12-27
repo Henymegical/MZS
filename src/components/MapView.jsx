@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AttributionControl, Map as MapLibreMap, Marker as MapLibreMarker, Popup as MapLibrePopup, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { ArrowLeft, MapPin, Search, Store, LoaderCircle, MapPinned, Plus, Compass, Flame, Shuffle, History, X, CloudOff, CloudUpload } from 'lucide-react';
+import { visitHistoryRoute } from '../visits.js';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 setWorkerUrl(workerUrl);
@@ -1067,7 +1068,9 @@ export default function MapView({
     categoryPlaceIds.has(visit.restaurant_id) &&
     (visit.user_id === currentUserId || members.some(member => member.user_id === visit.user_id)) &&
     visit.visited_on && Number.isFinite(Date.parse(visit.visited_on + 'T00:00:00Z'))
-  ).sort((a, b) => a.visited_on.localeCompare(b.visited_on)),
+  ).sort((a, b) => a.visited_on.localeCompare(b.visited_on) ||
+    String(a.created_at || '').localeCompare(String(b.created_at || '')) ||
+    a.restaurant_id.localeCompare(b.restaurant_id) || a.user_id.localeCompare(b.user_id)),
   [calendarVisits, categoryPlaceIds, currentUserId, members]);
   const firstHistoryDay = historyRecords.length
     ? Math.floor(Date.parse(historyRecords[0].visited_on + 'T00:00:00Z') / 86400000) : 0;
@@ -1264,41 +1267,34 @@ export default function MapView({
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       return undefined;
     }
-    const placeById = new Map((restaurants || []).map(place => [place.id, place]));
-    const path = [];
-    const seen = new Set();
-    historyRecords.forEach(visit => {
-      const day = Math.floor(Date.parse(visit.visited_on + 'T00:00:00Z') / 86400000);
-      if (day > activeHistoryDay || seen.has(visit.restaurant_id)) return;
-      const place = placeById.get(visit.restaurant_id);
-      if (!place || !Number.isFinite(Number(place.lng)) || !Number.isFinite(Number(place.lat))) return;
-      seen.add(visit.restaurant_id);
-      path.push([Number(place.lng), Number(place.lat)]);
+    const routeVisits = heatmapVisits.filter(visit => {
+      if (activeFilter === 'mine') return visit.user_id === currentUserId;
+      if (activeFilter === 'friend') return visit.user_id !== currentUserId;
+      return true;
     });
-    const features = [];
-    if (path.length > 1) features.push({
-      type: 'Feature', geometry: { type: 'LineString', coordinates: path }, properties: { kind: 'visited' }
-    });
-    const data = { type: 'FeatureCollection', features };
+    const data = visitHistoryRoute(routeVisits, categoryRestaurants);
+    const routeColor = activeFilter === 'mine' ? currentUserColor
+      : activeFilter === 'friend'
+        ? members.find(member => member.user_id !== currentUserId)?.color_hex || groupColor
+        : groupColor;
     if (map.getSource(sourceId)) map.getSource(sourceId).setData(data);
     else map.addSource(sourceId, { type: 'geojson', data });
     if (!map.getLayer(layerId)) map.addLayer({
       id: layerId, type: 'line', source: sourceId,
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: {
-        'line-color': ['match', ['get', 'kind'], 'unvisited', '#9AA3AE',
-          activeFilter === 'mine' ? currentUserColor : activeFilter === 'friend' ? (members.find(member => member.user_id !== currentUserId)?.color_hex || groupColor) : groupColor],
-        'line-width': 2.3,
-        'line-opacity': 0.68,
-        'line-dasharray': [1.2, 1.6]
+        'line-color': routeColor,
+        'line-width': 1.9,
+        'line-opacity': 0.74,
+        'line-offset': ['get', 'offset'],
+        'line-dasharray': [1.4, 1.6]
       }
     }, map.getStyle().layers?.find(layer => layer.type === 'symbol')?.id);
     else {
-      map.setPaintProperty(layerId, 'line-color', ['match', ['get', 'kind'], 'unvisited', '#9AA3AE',
-        activeFilter === 'mine' ? currentUserColor : activeFilter === 'friend' ? (members.find(member => member.user_id !== currentUserId)?.color_hex || groupColor) : groupColor]);
+      map.setPaintProperty(layerId, 'line-color', routeColor);
     }
     return undefined;
-  }, [mapReady, showHistory, showHeatmap, historyRecords, activeHistoryDay, restaurants, categoryRestaurants, visits, activeFilter, currentUserColor, groupColor, members, currentUserId]);
+  }, [mapReady, showHistory, showHeatmap, heatmapVisits, categoryRestaurants, activeFilter, currentUserColor, groupColor, members, currentUserId]);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return undefined;

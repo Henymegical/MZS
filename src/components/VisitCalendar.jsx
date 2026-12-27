@@ -28,11 +28,11 @@ export default function VisitCalendar({ days, members, total, historyDate, onOpe
   const moveMonth = delta => setMonth(dateKey(new Date(year, monthNumber - 1 + delta, 1, 12)).slice(0, 7));
 
   return <section className="visit-calendar" aria-label="Календарь посещений">
-    <h3><CalendarDays size={17}/> Календарь посещений</h3>
+    <h3><CalendarDays size={14} aria-hidden="true"/> Календарь посещений</h3>
     <div className="visit-calendar-month">
-      <button type="button" className="icon-button" onClick={() => moveMonth(-1)} aria-label="Предыдущий месяц"><ChevronLeft size={17}/></button>
+      <button type="button" className="icon-button" onClick={() => moveMonth(-1)} aria-label="Предыдущий месяц"><ChevronLeft size={14}/></button>
       <strong aria-live="polite">{monthFormat.format(firstDay)}</strong>
-      <button type="button" className="icon-button" onClick={() => moveMonth(1)} aria-label="Следующий месяц"><ChevronRight size={17}/></button>
+      <button type="button" className="icon-button" onClick={() => moveMonth(1)} aria-label="Следующий месяц"><ChevronRight size={14}/></button>
     </div>
     <div className="visit-calendar-grid">
       {weekDays.map(day => <small key={day}>{day}</small>)}
@@ -44,7 +44,9 @@ export default function VisitCalendar({ days, members, total, historyDate, onOpe
           aria-pressed={key === selected}
           aria-label={dayFormat.format(new Date(key + 'T12:00:00')) + ', посещений: ' + totalForDay}
           onClick={() => setPickedDate(key)}>
-          {i + 1}{totalForDay > 0 && <small aria-hidden="true">{totalForDay}</small>}
+          <span>{i + 1}</span>{totalForDay > 0 && <small className="visit-calendar-count" aria-hidden="true">
+            {totalForDay > 9 ? '9+' : totalForDay}
+          </small>}
         </button>;
       })}
     </div>
@@ -53,9 +55,9 @@ export default function VisitCalendar({ days, members, total, historyDate, onOpe
       {selectedRows.length ? selectedRows.map(row => <span key={row.user_id}>
         {members.find(member => member.user_id === row.user_id)?.display_name || 'Участник'} · {row.visit_count || 1}
       </span>) : <span>На эту дату визитов нет</span>}
-      {missed > 0 && <span>Визитов без точной даты — {missed}</span>}
+      {missed > 0 && <span className="visit-calendar-undated">Без точной даты · {missed}</span>}
     </div>
     {days.length > 0 && <button className="button secondary compact" type="button"
-      onClick={() => onOpenHistory(selected)}><History size={15}/> Показать в истории на карте</button>}
+      onClick={() => onOpenHistory(selected)}><History size={13}/> Показать в истории на карте</button>}
   </section>;
 }

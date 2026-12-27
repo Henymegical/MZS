@@ -17166,41 +17166,74 @@ body .stats-personal-backdrop .stats-personal-popup .stats-personal-charts
 }
 .visit-calendar {
   display: grid;
-  gap: 10px;
-  padding: 14px;
-  margin: 14px 0;
-  border: 1px solid currentColor;
-  border-color: color-mix(in srgb, currentColor 18%, transparent);
-  border-radius: 16px;
+  gap: 8px;
+  padding: 11px 12px;
+  margin: 12px 0;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 13px;
+  background: color-mix(in srgb, currentColor 3%, transparent);
 }
 .visit-calendar h3, .visit-calendar-month {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
 }
-.visit-calendar-month { justify-content: space-between; }
-.visit-calendar-month strong { text-transform: capitalize; }
+.visit-calendar h3 { font-size: .86rem; font-weight: 650; }
+.visit-calendar-month {
+  justify-content: space-between;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+.visit-calendar-month strong { font-size: .79rem; text-transform: capitalize; }
+.visit-calendar-month .icon-button { min-width: 32px; width: 32px; height: 30px; min-height: 30px; }
 .visit-calendar-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
+  gap: 3px;
   text-align: center;
 }
+.visit-calendar-grid > small { font-size: .64rem; opacity: .73; padding: 1px 0 3px; }
 .visit-calendar-grid button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-height: 36px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 34px;
   padding: 0;
   color: inherit;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 7px;
+  font-size: .76rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
 }
-.visit-calendar-grid button.has-visits { background: color-mix(in srgb, #f49873 24%, transparent); }
+.visit-calendar-grid button.has-visits {
+  background: color-mix(in srgb, #f49873 19%, transparent);
+  padding-bottom: 8px;
+}
 .visit-calendar-grid button[aria-pressed="true"] { border-color: currentColor; }
-.visit-calendar-grid button small { font-size: .65em; }
-.visit-calendar-detail { display: grid; gap: 4px; font-size: .88em; }
-.visit-calendar > .button { justify-self: start; }
+.visit-calendar-grid button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.visit-calendar-count {
+  position: absolute;
+  bottom: 1px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 11px;
+  padding: 0 2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, #f49873 22%, transparent);
+  font-size: .55rem;
+  line-height: 10px;
+}
+.visit-calendar-detail {
+  display: grid;
+  gap: 3px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+  font-size: .74rem;
+  line-height: 1.35;
+}
+.visit-calendar-undated { opacity: .75; }
+.visit-calendar > .button { justify-self: start; font-size: .71rem; padding: 6px 9px; }
