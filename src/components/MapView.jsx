@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AttributionControl, Map as MapLibreMap, Marker as MapLibreMarker, Popup as MapLibrePopup, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-import { ArrowLeft, MapPin, Search, Store, LoaderCircle, MapPinned, Plus, Compass, Flame, Shuffle, History, X, CloudOff, CloudUpload } from 'lucide-react';
+import { ArrowLeft, MapPin, Search, Store, LoaderCircle, MapPinned, Plus, Compass, Flame, Shuffle, History, Play, Pause, X, CloudOff, CloudUpload } from 'lucide-react';
 import { visitHistoryRoute } from '../visits.js';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -342,6 +342,8 @@ export default function MapView({
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [historyValue, setHistoryValue] = useState(null);
+  const [historyPlayback, setHistoryPlayback] = useState(null);
+  const historyRangeRef = useRef(null);
   const [requestedHistoryDay, setRequestedHistoryDay] = useState(null);
   const [randomNotice, setRandomNotice] = useState('');
 
@@ -1080,6 +1082,7 @@ export default function MapView({
   const historyMax = requestedHistoryDay === null ? lastHistoryDay : Math.max(lastHistoryDay, requestedHistoryDay);
   useEffect(() => {
     if (!historyRequest) return;
+    setHistoryPlayback(null);
     setShowHistory(true);
     const day = Math.floor(Date.parse(historyRequest.date + 'T00:00:00Z') / 86400000);
     setRequestedHistoryDay(day);
@@ -1088,6 +1091,67 @@ export default function MapView({
   const activeHistoryDay = Math.min(historyMax, Math.max(historyMin, historyValue ?? historyMax));
   const historyRangeMax = Math.max(historyMin + 1, historyMax);
   const historyProgress = (activeHistoryDay - historyMin) / (historyRangeMax - historyMin) * 100;
+  const replayDays = useMemo(() => [...new Set(historyRecords.map(visit =>
+    Math.floor(Date.parse(visit.visited_on + 'T00:00:00Z') / 86400000)
+  ))], [historyRecords]);
+  const canPlayHistory = replayDays.length > 1;
+  const isPlayingHistory = historyPlayback?.days === replayDays;
+
+  function toggleHistoryPlayback() {
+    if (isPlayingHistory) {
+      setHistoryPlayback(null);
+      return;
+    }
+    if (!canPlayHistory) return;
+    const startDay = activeHistoryDay >= lastHistoryDay ? firstHistoryDay : activeHistoryDay;
+    setHistoryValue(startDay);
+    setHistoryPlayback({ days: replayDays, startDay });
+  }
+
+  useEffect(() => {
+    if (!historyPlayback) return;
+    if (!isPlayingHistory || !showHistory || !mapReady || pickMode || adminMode) {
+      setHistoryPlayback(null);
+      return;
+    }
+    const { startDay, days } = historyPlayback;
+    const stops = [startDay, ...days.filter(day => day > startDay)];
+    const stepDuration = Math.max(220, Math.min(850, 18000 / (stops.length - 1)));
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const range = historyRangeRef.current;
+    let startedAt;
+    let lastStop = 0;
+    let frame;
+    function advance(now) {
+      startedAt ??= now;
+      const progress = (now - startedAt) / stepDuration;
+      const stop = Math.min(stops.length - 1, Math.floor(progress));
+      if (stop !== lastStop) {
+        lastStop = stop;
+        setHistoryValue(stops[stop]);
+      }
+      if (stop === stops.length - 1) {
+        range?.style.removeProperty('--history-replay-progress');
+        if (progress >= stop + 0.6) setHistoryPlayback(null);
+        else frame = requestAnimationFrame(advance);
+        return;
+      }
+      if (!reducedMotion && range) {
+        const fraction = progress - stop;
+        const eased = fraction * fraction * (3 - 2 * fraction);
+        const day = stops[stop] + (stops[stop + 1] - stops[stop]) * eased;
+        range.value = day;
+        range.style.setProperty('--history-replay-progress',
+          (day - historyMin) / (historyRangeMax - historyMin) * 100 + '%');
+      }
+      frame = requestAnimationFrame(advance);
+    }
+    frame = requestAnimationFrame(advance);
+    return () => {
+      cancelAnimationFrame(frame);
+      range?.style.removeProperty('--history-replay-progress');
+    };
+  }, [historyPlayback, isPlayingHistory, showHistory, mapReady, pickMode, adminMode, historyMin, historyRangeMax]);
   const historyPlaceIds = useMemo(() => {
     if (!showHistory) return null;
     const visibleVisitedIds = new Set(historyRecords.filter(visit =>
@@ -1314,8 +1378,12 @@ export default function MapView({
       return (!historyPlaceIds || historyPlaceIds.has(place.id)) && Number.isFinite(lat) && Math.abs(lat) <= 90 &&
         Number.isFinite(lng) && Math.abs(lng) <= 180;
     });
-    const addMarker = marker => {
+    const replayPlaceIds = new Set(isPlayingHistory ? historyRecords.filter(visit =>
+      Math.floor(Date.parse(visit.visited_on + 'T00:00:00Z') / 86400000) === activeHistoryDay
+    ).map(visit => visit.restaurant_id) : []);
+    const addMarker = (marker, highlight = false) => {
       const element = marker.getElement();
+      if (highlight) element.classList.add('mzs-history-visit-pulse');
       element.style.display = 'block';
       element.style.visibility = 'visible';
       element.style.opacity = '1';
@@ -1336,19 +1404,22 @@ export default function MapView({
       });
       grid.forEach(clusterPlaces => {
         if (clusterPlaces.length > 1) {
-          addMarker(makeClusterMarker(map, clusterPlaces, members, heatmapVisits, favorites || [], currentUserId, groupColor, id => onSelectRef.current(id)));
+          addMarker(makeClusterMarker(map, clusterPlaces, members, heatmapVisits, favorites || [], currentUserId, groupColor, id => onSelectRef.current(id)),
+            clusterPlaces.some(place => replayPlaceIds.has(place.id)));
         } else individual.push(clusterPlaces[0]);
       });
       individual.forEach(place => {
         const status = statusForPlace(place, heatmapVisits, currentUserId, adminMode);
         addMarker(makePlaceMarker(map, place, status, selectedId === place.id,
-          id => onSelectRef.current(id), members, heatmapVisits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef));
+          id => onSelectRef.current(id), members, heatmapVisits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef),
+          replayPlaceIds.has(place.id));
       });
     } else {
       located.forEach(place => {
         const status = statusForPlace(place, heatmapVisits, currentUserId, adminMode);
         addMarker(makePlaceMarker(map, place, status, selectedId === place.id,
-          id => onSelectRef.current(id), members, heatmapVisits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef));
+          id => onSelectRef.current(id), members, heatmapVisits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef),
+          replayPlaceIds.has(place.id));
       });
     }
     return () => {
@@ -1357,7 +1428,7 @@ export default function MapView({
       placeMarkersRef.current.forEach(marker => marker.remove());
       placeMarkersRef.current = [];
     };
-  }, [mapReady, restaurants, visibleRestaurants, heatmapVisits, ratings, favorites, members, currentUserId, groupColor, selectedId, adminMode, zoom, bounds, historyPlaceIds, pickMode, showHeatmap]);
+  }, [mapReady, restaurants, visibleRestaurants, heatmapVisits, ratings, favorites, members, currentUserId, groupColor, selectedId, adminMode, zoom, bounds, historyPlaceIds, pickMode, showHeatmap, isPlayingHistory, historyRecords, activeHistoryDay]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1517,7 +1588,7 @@ export default function MapView({
               <span>Тепловая карта</span>
             </button>
             <button type="button" className={"map-feature-button" + (showHistory ? " active" : "")}
-              onClick={() => { setShowHistory(value => !value); setHistoryValue(null); setRequestedHistoryDay(null); setRandomNotice(''); }}
+              onClick={() => { setShowHistory(value => !value); setHistoryPlayback(null); setHistoryValue(null); setRequestedHistoryDay(null); setRandomNotice(''); }}
               aria-pressed={showHistory} title="История посещений" aria-label="История посещений">
               <History size={16} aria-hidden="true"/>
               <span>История</span>
@@ -1540,11 +1611,24 @@ export default function MapView({
             <b>{historyDisplayDate(activeHistoryDay)}</b>
             <span>{historyDisplayDate(historyMax)}</span>
           </div>
-          {historyRecords.length ? <input className="mzs-map-history-range" type="range"
-            min={historyMin} max={historyRangeMax} step="1"
-            value={activeHistoryDay} onChange={event => setHistoryValue(Number(event.target.value))}
-            style={{ '--history-progress': `${historyProgress}%` }}
-            aria-label="Перемотка истории посещений"/> : <small>Для этого фильтра пока нет дат посещений.</small>}
+          {historyRecords.length ? <div className="mzs-map-timeline-controls">
+            <button type="button" className="mzs-map-history-play" disabled={!canPlayHistory}
+              onClick={toggleHistoryPlayback}
+              title={isPlayingHistory ? 'Пауза' : 'Воспроизвести историю'}
+              aria-label={isPlayingHistory ? 'Пауза' : 'Воспроизвести историю'}>
+              {isPlayingHistory ? <Pause size={15} aria-hidden="true"/> : <Play size={15} aria-hidden="true"/>}
+            </button>
+            <input ref={historyRangeRef} className="mzs-map-history-range" type="range"
+              min={historyMin} max={historyRangeMax}
+              step={isPlayingHistory ? 'any' : 1} disabled={historyMin === historyMax}
+              value={activeHistoryDay} onChange={event => {
+                setHistoryPlayback(null);
+                setHistoryValue(Math.round(Number(event.target.value)));
+              }}
+              aria-label="Перемотка истории посещений"
+              style={{ "--history-progress": historyProgress + "%" }}
+              aria-valuetext={historyDisplayDate(activeHistoryDay)}/>
+          </div> : <small>Для этого фильтра пока нет дат посещений.</small>}
           {historyRecords.length > 0 && <small>За этот день · {historyRecords.reduce((sum, row) =>
             Math.floor(Date.parse(row.visited_on + 'T00:00:00Z') / 86400000) === activeHistoryDay
               ? sum + Number(row.visit_count || 1) : sum, 0)}</small>}

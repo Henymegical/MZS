@@ -10333,6 +10333,7 @@ body { color-scheme: dark; background: #0b0d12; }
   --history-track-color: #536073;
   appearance:none;
   width:100%;
+  min-width:0;
   height:24px;
   margin:0;
   padding:0;
@@ -10340,8 +10341,8 @@ body { color-scheme: dark; background: #0b0d12; }
   border-radius:4px;
   box-shadow:none;
   background:linear-gradient(to right,
-    var(--map-control-accent) var(--history-progress),
-    var(--history-track-color) var(--history-progress)
+    var(--map-control-accent) var(--history-replay-progress, var(--history-progress)),
+    var(--history-track-color) var(--history-replay-progress, var(--history-progress))
   ) center / calc(100% - var(--history-thumb-size)) var(--history-track-height) no-repeat;
 }
 .redesigned-app .mzs-map-timeline .mzs-map-history-range:focus-visible {
@@ -10371,6 +10372,25 @@ body { color-scheme: dark; background: #0b0d12; }
   border:0;
   border-radius:50%;
   background:var(--map-control-accent);
+}
+.redesigned-app .mzs-map-timeline-controls { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:9px; }
+.redesigned-app .mzs-map-history-play {
+  display:grid; place-items:center; width:34px; height:34px; padding:0;
+  border:1px solid rgba(218,228,242,.16); border-radius:9px;
+  background:color-mix(in srgb, var(--map-control-accent) 14%, transparent); color:var(--map-control-accent); cursor:pointer;
+}
+.redesigned-app .mzs-map-history-play:hover:enabled { background:color-mix(in srgb, var(--map-control-accent) 26%, transparent); }
+.redesigned-app .mzs-map-history-play:focus-visible { outline:2px solid var(--map-control-accent); outline-offset:2px; }
+.redesigned-app .mzs-map-history-play:disabled { opacity:.4; cursor:default; }
+@media (prefers-reduced-motion: no-preference) {
+  .mzs-history-visit-pulse::after {
+    content:""; position:absolute; inset:0; border:2px solid var(--map-control-accent);
+    border-radius:50%; pointer-events:none; animation:mzs-history-visit-pulse .62s ease-out both;
+  }
+}
+@keyframes mzs-history-visit-pulse {
+  from { opacity:.8; transform:scale(.88); }
+  to { opacity:0; transform:scale(1.55); }
 }
 .redesigned-app .mzs-map-timeline > small { color:#929dad; font-size:8px; }
 @media (max-width:760px) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'our-macs-shell-v61';
+const CACHE_NAME = 'our-macs-shell-v62';
 const MAP_CACHE_NAME = 'our-macs-map-tiles-v1';
 const IMAGE_CACHE_NAME = 'our-macs-place-images-v1';
 const MAX_MAP_CACHE_ITEMS = 480;
