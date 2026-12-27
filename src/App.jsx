@@ -12,6 +12,7 @@ import {
 import MapView from './components/MapView.jsx';
 import { datedVisits, deleteVisit, saveVisit, visitVersion } from './visits.js';
 import VisitCalendar from './components/VisitCalendar.jsx';
+import { isRegistrationEmail } from './email.js';
 import { findOrCreateCatalogPlace } from './catalog-places.js';
 import { enqueueMapChange, flushPendingMapChanges, getPendingMapChangeCount, getPendingMapChanges, readMapSnapshot, saveMapSnapshot } from './offline-store.js';
 import AdminPanel from './components/AdminPanel.jsx';
@@ -32,7 +33,7 @@ const today = () => {
 // This only controls visibility of the admin entry; every API still enforces the server-side allowlist.
 const ADMIN_PANEL_UI_USER_IDS = new Set(['c0ee6761-5087-463f-a737-f99075a181e1']);
 // Public release stays in the 0.1 line; the last digit tracks small maintenance updates.
-const APP_DISPLAY_VERSION = '0.1.32';
+const APP_DISPLAY_VERSION = '0.1.33';
 
 const WINTER_GARLAND_LIGHTS = [
   { left: '8.5%', tone: 'ice', delay: '-0.6s' },
@@ -1082,6 +1083,10 @@ function AuthScreen() {
       setError('Сначала введи почту, на которую зарегистрирован аккаунт.');
       return;
     }
+    if (!isRegistrationEmail(normalizedEmail)) {
+      setError('Введи полный адрес почты, например you@example.com.');
+      return;
+    }
     setBusy(true);
     try {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
@@ -1104,14 +1109,22 @@ function AuthScreen() {
   }
 
   async function submit(event) {
-    event.preventDefault(); setError(''); setMessage(''); setBusy(true);
+    event.preventDefault();
+    setError('');
+    setMessage('');
+    const normalizedEmail = email.trim();
+    if (isSignup && !isRegistrationEmail(normalizedEmail)) {
+      setError('Проверь адрес почты. Нужен полный адрес, например you@example.com.');
+      return;
+    }
+    setBusy(true);
     try {
       if (isSignup) {
         const displayName = accountName.trim().replace(/\s+/g, ' ').slice(0, 24);
         if (!displayName) throw new Error('Введи имя, которое будет видно в группах.');
-        if (avatarData) localStorage.setItem(AVATAR_PENDING_KEY, JSON.stringify({ email: email.trim().toLowerCase(), data: avatarData }));
+        if (avatarData) localStorage.setItem(AVATAR_PENDING_KEY, JSON.stringify({ email: normalizedEmail.toLowerCase(), data: avatarData }));
         const { data, error: authError } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: normalizedEmail,
           password,
           options: { data: { display_name: displayName } }
         });
@@ -1130,7 +1143,7 @@ function AuthScreen() {
             : 'Письмо для подтверждения отправлено. Подтверди почту и вернись сюда.');
         }
       } else {
-        const { error: authError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+        const { error: authError } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
         if (authError) throw authError;
       }
     } catch (err) { setError(err.message || 'Не получилось войти. Проверь данные.'); }
