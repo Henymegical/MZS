@@ -42,3 +42,37 @@ export function dateKey(date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'),
     String(date.getDate()).padStart(2, '0')].join('-');
 }
+
+export function visitHistoryRoute(visits, restaurants) {
+  const coordinates = new Map();
+  for (const { id, lng, lat } of restaurants) {
+    if (lng == null || lat == null || lng === '' || lat === '') continue;
+    if (Number.isFinite(Number(lng)) && Math.abs(Number(lng)) <= 180 &&
+        Number.isFinite(Number(lat)) && Math.abs(Number(lat)) <= 90) {
+      coordinates.set(id, [Number(lng), Number(lat)]);
+    }
+  }
+
+  const features = [];
+  const traversals = new Map();
+  let previous;
+  for (const { restaurant_id: id } of visits) {
+    const point = coordinates.get(id);
+    if (!point) continue;
+    if (previous && previous.id !== id && (previous.point[0] !== point[0] || previous.point[1] !== point[1])) {
+      const forward = previous.id < id;
+      const key = JSON.stringify(forward ? [previous.id, id] : [id, previous.id]);
+      const seen = traversals.get(key) || 0;
+      traversals.set(key, seen + 1);
+      // Draw the same leg in separate lanes, including when traversed in reverse.
+      const lane = Math.min(3, Math.ceil(seen / 2)) * (seen % 2 ? 1 : -1);
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: [previous.point, point] },
+        properties: { offset: seen === 0 ? 0 : lane * (forward ? 3 : -3) }
+      });
+    }
+    previous = { id, point };
+  }
+  return { type: 'FeatureCollection', features };
+}
