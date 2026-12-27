@@ -301,7 +301,7 @@ function makeCurrentLocationMarker(location) {
 }
 
 export default function MapView({
-  restaurants, visibleRestaurants, visits, ratings, members, favorites = [], currentUserId, collectionId,
+  restaurants, visibleRestaurants, visits, calendarVisits = visits, historyRequest, onHistoryDateChange, ratings, members, favorites = [], currentUserId, collectionId,
   selectedId, onSelect,
   pickMode, onPick, onAddPlace, adminMode = false, onExitAdminMap,
   isOffline = false, pendingSyncCount = 0, offlineSyncStatus = 'online', onSyncNow,
@@ -322,6 +322,7 @@ export default function MapView({
   const userLocationMarkerRef = useRef(null);
   const pickModeRef = useRef(pickMode);
   const onPickRef = useRef(onPick);
+  const reversePickVersion = useRef(0);
   const onSelectRef = useRef(onSelect);
   const preSelectionCameraRef = useRef(null);
   const mapReadyRef = useRef(false);
@@ -340,11 +341,11 @@ export default function MapView({
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [historyValue, setHistoryValue] = useState(null);
+  const [requestedHistoryDay, setRequestedHistoryDay] = useState(null);
   const [randomNotice, setRandomNotice] = useState('');
 
   useEffect(() => {
     pickModeRef.current = pickMode;
-    onPickRef.current = onPick;
     onSelectRef.current = onSelect;
   }, [pickMode, onPick, onSelect]);
 
@@ -805,6 +806,8 @@ export default function MapView({
       setSelectedCandidateKey(null);
       setSearchMessage('Приблизь карту к району и нажми «Найти маки здесь» или выбери точку вручную.');
     } else {
+      reversePickVersion.current += 1;
+      setReverseLoading(false);
       selectedCandidateKeyRef.current = null;
       lastMapCandidateTapRef.current = null;
       setOsmCandidates([]);
@@ -818,6 +821,7 @@ export default function MapView({
   )), [restaurants]);
 
   const completePick = useCallback(async place => {
+    const requestId = ++reversePickVersion.current;
     const selected = { ...place };
     if (selected.lat == null || selected.lng == null) return;
     setReverseLoading(true);
@@ -838,20 +842,21 @@ export default function MapView({
     } catch {
       // Coordinates are enough to save the selected place if reverse geocoding is unavailable.
     } finally {
-      setReverseLoading(false);
+      if (requestId === reversePickVersion.current) setReverseLoading(false);
     }
+    if (requestId !== reversePickVersion.current || !pickModeRef.current) return;
     onPick({
       ...selected,
       name: selected.name || 'Мак',
       source: selected.source || (selected.osm_id ? 'osm' : 'manual'),
-      source_id: selected.source_id || (selected.osm_id
+      source_id: selected.source_id || (selected.source !== 'manual' && selected.osm_id
         ? `${selected.osm_type || 'node'}:${selected.osm_id}`
         : `coord:${Number(selected.lat).toFixed(5)}:${Number(selected.lng).toFixed(5)}`)
     });
   }, [onPick]);
 
-  const handleMapPick = useCallback(point => {
-    completePick({ ...point, name: 'Мак', source: 'manual' });
+  useEffect(() => {
+    onPickRef.current = point => completePick({ ...point, name: 'Мак', source: 'manual' });
   }, [completePick]);
 
   const findOsmRestaurants = useCallback(async () => {
@@ -899,6 +904,10 @@ export default function MapView({
 
   const focusOsmPlace = useCallback((place, mapPoint = null) => {
     const key = candidateKeyFor(place);
+    if (existingKeys.has('osm:' + key)) {
+      setSearchMessage('Этот мак уже есть на карте. Открой его карточку, чтобы добавить посещение.');
+      return;
+    }
     const now = Date.now();
     const previousTap = lastMapCandidateTapRef.current;
     const isRapidDoubleTap = Boolean(mapPoint && previousTap?.key === key
@@ -940,7 +949,7 @@ export default function MapView({
       });
     }
     setSearchMessage(`Выбран мак: ${displayCandidateName(place.name)}. Для добавления быстро нажми на точку ещё раз или используй плюс в списке.`);
-  }, [addOsmPlace]);
+  }, [addOsmPlace, existingKeys]);
 
   const locateMe = useCallback(() => {
     if (!navigator.geolocation) {
@@ -1054,21 +1063,30 @@ export default function MapView({
     [visibleRestaurants, restaurants]
   );
   const categoryPlaceIds = useMemo(() => new Set(categoryRestaurants.map(place => place.id)), [categoryRestaurants]);
-  const historyRecords = useMemo(() => (visits || []).filter(visit =>
+  const historyRecords = useMemo(() => (calendarVisits || []).filter(visit =>
     categoryPlaceIds.has(visit.restaurant_id) &&
     (visit.user_id === currentUserId || members.some(member => member.user_id === visit.user_id)) &&
-    visit.visited_on && Number.isFinite(Date.parse(visit.visited_on + 'T12:00:00'))
+    visit.visited_on && Number.isFinite(Date.parse(visit.visited_on + 'T00:00:00Z'))
   ).sort((a, b) => a.visited_on.localeCompare(b.visited_on)),
-  [visits, categoryPlaceIds, currentUserId, members]);
-  const historyMin = historyRecords.length
-    ? Math.floor(Date.parse(historyRecords[0].visited_on + 'T12:00:00') / 86400000) : 0;
-  const historyMax = historyRecords.length
-    ? Math.floor(Date.parse(historyRecords[historyRecords.length - 1].visited_on + 'T12:00:00') / 86400000) : 0;
+  [calendarVisits, categoryPlaceIds, currentUserId, members]);
+  const firstHistoryDay = historyRecords.length
+    ? Math.floor(Date.parse(historyRecords[0].visited_on + 'T00:00:00Z') / 86400000) : 0;
+  const lastHistoryDay = historyRecords.length
+    ? Math.floor(Date.parse(historyRecords[historyRecords.length - 1].visited_on + 'T00:00:00Z') / 86400000) : 0;
+  const historyMin = requestedHistoryDay === null ? firstHistoryDay : Math.min(firstHistoryDay, requestedHistoryDay);
+  const historyMax = requestedHistoryDay === null ? lastHistoryDay : Math.max(lastHistoryDay, requestedHistoryDay);
+  useEffect(() => {
+    if (!historyRequest) return;
+    setShowHistory(true);
+    const day = Math.floor(Date.parse(historyRequest.date + 'T00:00:00Z') / 86400000);
+    setRequestedHistoryDay(day);
+    setHistoryValue(day);
+  }, [historyRequest]);
   const activeHistoryDay = Math.min(historyMax, Math.max(historyMin, historyValue ?? historyMax));
   const historyPlaceIds = useMemo(() => {
     if (!showHistory) return null;
     const visibleVisitedIds = new Set(historyRecords.filter(visit =>
-      Math.floor(Date.parse(visit.visited_on + 'T12:00:00') / 86400000) <= activeHistoryDay
+      Math.floor(Date.parse(visit.visited_on + 'T00:00:00Z') / 86400000) <= activeHistoryDay
     ).map(visit => visit.restaurant_id));
     if (activeFilter === 'all' || activeFilter === 'unvisited') {
       // Never-visited places are gray recommendations in both the full map
@@ -1088,15 +1106,19 @@ export default function MapView({
     onHistoryVisiblePlacesChange?.(historyPlaceIds ? [...historyPlaceIds] : null);
   }, [historyPlaceIds, onHistoryVisiblePlacesChange]);
 
+  useEffect(() => {
+    onHistoryDateChange?.(showHistory && historyRecords.length ? new Date(activeHistoryDay * 86400000).toISOString().slice(0, 10) : '');
+  }, [showHistory, historyRecords.length, activeHistoryDay, onHistoryDateChange]);
+
   const historyDisplayDate = day => day
-    ? new Date(day * 86400000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+    ? new Date(day * 86400000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—';
 
   // When replaying history, the heatmap must use only visits reached by the timeline.
   // Outside replay mode it continues to represent the complete selected category.
   const heatmapVisits = useMemo(() => {
     if (!showHistory) return visits || [];
     return historyRecords.filter(visit => {
-      const timestamp = Date.parse(visit.visited_on + 'T12:00:00');
+      const timestamp = Date.parse(visit.visited_on + 'T00:00:00Z');
       return Number.isFinite(timestamp) && Math.floor(timestamp / 86400000) <= activeHistoryDay;
     });
   }, [showHistory, visits, historyRecords, activeHistoryDay]);
@@ -1166,7 +1188,7 @@ export default function MapView({
 
   useEffect(() => {
     if (!showHistory || !historyRecords.length) return;
-    setHistoryValue(current => current == null || current < historyMin || current > historyMax ? historyMax : current);
+    setHistoryValue(current => current == null ? historyMax : Math.min(historyMax, Math.max(historyMin, current)));
   }, [showHistory, historyRecords.length, historyMin, historyMax]);
 
   useEffect(() => {
@@ -1246,7 +1268,7 @@ export default function MapView({
     const path = [];
     const seen = new Set();
     historyRecords.forEach(visit => {
-      const day = Math.floor(Date.parse(visit.visited_on + 'T12:00:00') / 86400000);
+      const day = Math.floor(Date.parse(visit.visited_on + 'T00:00:00Z') / 86400000);
       if (day > activeHistoryDay || seen.has(visit.restaurant_id)) return;
       const place = placeById.get(visit.restaurant_id);
       if (!place || !Number.isFinite(Number(place.lng)) || !Number.isFinite(Number(place.lat))) return;
@@ -1316,19 +1338,19 @@ export default function MapView({
       });
       grid.forEach(clusterPlaces => {
         if (clusterPlaces.length > 1) {
-          addMarker(makeClusterMarker(map, clusterPlaces, members, visits, favorites || [], currentUserId, groupColor, id => onSelectRef.current(id)));
+          addMarker(makeClusterMarker(map, clusterPlaces, members, heatmapVisits, favorites || [], currentUserId, groupColor, id => onSelectRef.current(id)));
         } else individual.push(clusterPlaces[0]);
       });
       individual.forEach(place => {
-        const status = statusForPlace(place, visits, currentUserId, adminMode);
+        const status = statusForPlace(place, heatmapVisits, currentUserId, adminMode);
         addMarker(makePlaceMarker(map, place, status, selectedId === place.id,
-          id => onSelectRef.current(id), members, visits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef));
+          id => onSelectRef.current(id), members, heatmapVisits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef));
       });
     } else {
       located.forEach(place => {
-        const status = statusForPlace(place, visits, currentUserId, adminMode);
+        const status = statusForPlace(place, heatmapVisits, currentUserId, adminMode);
         addMarker(makePlaceMarker(map, place, status, selectedId === place.id,
-          id => onSelectRef.current(id), members, visits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef));
+          id => onSelectRef.current(id), members, heatmapVisits, ratings || [], favorites || [], currentUserId, groupColor, previewPopupRef));
       });
     }
     return () => {
@@ -1337,7 +1359,7 @@ export default function MapView({
       placeMarkersRef.current.forEach(marker => marker.remove());
       placeMarkersRef.current = [];
     };
-  }, [mapReady, restaurants, visibleRestaurants, visits, ratings, favorites, members, currentUserId, groupColor, selectedId, adminMode, zoom, bounds, historyPlaceIds, pickMode, showHeatmap]);
+  }, [mapReady, restaurants, visibleRestaurants, heatmapVisits, ratings, favorites, members, currentUserId, groupColor, selectedId, adminMode, zoom, bounds, historyPlaceIds, pickMode, showHeatmap]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1494,7 +1516,7 @@ export default function MapView({
               title="Тепловая карта временно отключена — вернёмся к ней позже"
               aria-label="Тепловая карта, временно отключена"><Flame size={16}/></button>
             <button type="button" className={"map-feature-button" + (showHistory ? " active" : "")}
-              onClick={() => { setShowHistory(value => !value); setHistoryValue(null); setRandomNotice(''); }}
+              onClick={() => { setShowHistory(value => !value); setHistoryValue(null); setRequestedHistoryDay(null); setRandomNotice(''); }}
               aria-pressed={showHistory} title="История посещений" aria-label="История посещений"><History size={16}/></button>
             <button type="button" className="map-feature-button"
               onClick={chooseRandomPlace} title="Случайный мак из выбранного фильтра"
@@ -1515,6 +1537,9 @@ export default function MapView({
             min={historyMin} max={Math.max(historyMin + 1, historyMax)} step="1"
             value={activeHistoryDay} onChange={event => setHistoryValue(Number(event.target.value))}
             aria-label="Перемотка истории посещений"/> : <small>Для этого фильтра пока нет дат посещений.</small>}
+          {historyRecords.length > 0 && <small>За этот день · {historyRecords.reduce((sum, row) =>
+            Math.floor(Date.parse(row.visited_on + 'T00:00:00Z') / 86400000) === activeHistoryDay
+              ? sum + Number(row.visit_count || 1) : sum, 0)}</small>}
         </div>,
         shellRef.current
       )}

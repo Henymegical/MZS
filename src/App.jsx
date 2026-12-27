@@ -10,6 +10,8 @@ import {
   Users, X, LoaderCircle, Maximize2, Minimize2
 } from 'lucide-react';
 import MapView from './components/MapView.jsx';
+import { datedVisits, deleteVisit, saveVisit, visitVersion } from './visits.js';
+import VisitCalendar from './components/VisitCalendar.jsx';
 import { findOrCreateCatalogPlace } from './catalog-places.js';
 import { enqueueMapChange, flushPendingMapChanges, getPendingMapChangeCount, getPendingMapChanges, readMapSnapshot, saveMapSnapshot } from './offline-store.js';
 import AdminPanel from './components/AdminPanel.jsx';
@@ -116,7 +118,7 @@ function readNotificationPreferences() {
   } catch { return defaults; }
 }
 
-const EMPTY_PLACE = { name: 'Мак', customName: 'Мак', city: '', region: '', address: '', lat: '', lng: '', visitedOn: today(), visitCount: 1, note: '' };
+const EMPTY_PLACE = { name: 'Мак', customName: 'Мак', city: '', region: '', address: '', lat: '', lng: '', visitedOn: '', visitCount: 1, note: '' };
 
 function normalizeLocationPart(value) {
   return String(value || '').trim().toLocaleLowerCase('ru')
@@ -281,7 +283,8 @@ async function applyPendingChangesToSnapshot(snapshot, pendingChanges, userId) {
     visitDays: [...(snapshot.visitDays || [])],
     ratings: [...(snapshot.ratings || [])],
     placeFavorites: [...(snapshot.placeFavorites || [])],
-    placeCardImages: [...(snapshot.placeCardImages || [])]
+    placeCardImages: [...(snapshot.placeCardImages || [])],
+    saves: snapshot.saves ? [...snapshot.saves] : null
   };
   const currentGroupId = String(next.collection?.id || '');
   const currentUserId = String(userId);
@@ -382,6 +385,8 @@ async function applyPendingChangesToSnapshot(snapshot, pendingChanges, userId) {
         offline_pending: true
       };
       next.restaurants = [localPlace, ...next.restaurants.filter(entry => entry.id !== localId)];
+      const visitExists = next.visits.some(row => row.restaurant_id === localId && row.user_id === userIdForRow);
+      if (payload.markVisited && visitExists) continue;
       if (payload.markVisited) {
         next.visits = upsertPersonalRow(next.visits, {
           id: 'offline-visit-' + item.id,
@@ -392,8 +397,6 @@ async function applyPendingChangesToSnapshot(snapshot, pendingChanges, userId) {
           note: payload.note || '',
           created_at: item.createdAt
         });
-      }
-      if (payload.markVisited) {
         next.visitDays = addVisitDayCount(next.visitDays, localId,
           payload.visitedOn || today(), payload.visitCount || 1, 'offline-day-' + item.id);
       }
@@ -433,7 +436,10 @@ async function applyPendingChangesToSnapshot(snapshot, pendingChanges, userId) {
 
     if (item.type === 'place-unsave') {
       if (!place) continue;
-      next.restaurants = next.restaurants.filter(entry => entry.id !== place.id);
+      if (next.saves && !next.saves.some(row => row.restaurant_id === place.id && row.user_id !== userIdForRow)) {
+        next.restaurants = next.restaurants.filter(entry => entry.id !== place.id);
+      }
+      if (next.saves) next.saves = next.saves.filter(row => row.restaurant_id !== place.id || row.user_id !== userIdForRow);
       next.visits = next.visits.filter(entry => !(entry.restaurant_id === place.id && entry.user_id === userIdForRow));
       next.visitDays = next.visitDays.filter(entry => !(entry.restaurant_id === place.id && entry.user_id === userIdForRow));
       next.ratings = next.ratings.filter(entry => !(entry.restaurant_id === place.id && entry.user_id === userIdForRow));
@@ -454,6 +460,9 @@ async function applyPendingChangesToSnapshot(snapshot, pendingChanges, userId) {
     if (item.type === 'impression-save') {
       if (!belongsToSnapshot(item, payload) || !place) continue;
       const updatedAt = payload.updatedAt || item.createdAt;
+      const existingVisit = next.visits.find(row => row.restaurant_id === place.id && row.user_id === userIdForRow);
+      const alreadyApplied = existingVisit?.visited_on === payload.visitedOn
+        && Number(existingVisit.visit_count) === Number(payload.visitCount);
       next.visits = upsertPersonalRow(next.visits, {
         id: 'offline-visit-' + item.id,
         restaurant_id: place.id,
@@ -474,6 +483,7 @@ async function applyPendingChangesToSnapshot(snapshot, pendingChanges, userId) {
       } else if (payload.clearRating) {
         next.ratings = next.ratings.filter(entry => !(entry.restaurant_id === place.id && entry.user_id === userIdForRow));
       }
+      if (alreadyApplied) continue;
       if (payload.firstVisitDateEdited && payload.previousFirstVisitDate) {
         next.visitDays = moveVisitDay(next.visitDays, place.id,
           payload.previousFirstVisitDate, payload.visitedOn);
@@ -1315,7 +1325,7 @@ function GroupManager({ groups, current, groupColors = {}, displayName, onSwitch
           <div>
             <b>Выйти из группы «{leaveTarget.name}»?</b>
             <p>Если второй участник останется, он станет владельцем группы. Если ты последний участник, группа будет удалена.</p>
-            <p>Твои личные посещения, заметки и оценки сохранятся. Названия мест, заданные только в этой группе, исчезнут, если группа будет удалена целиком.</p>
+            <p>Твои сохранённые места, посещения, заметки и оценки сохранятся. Названия мест, заданные только в этой группе, исчезнут, если группа будет удалена целиком.</p>
           </div>
           {error && <div className="form-error">{error}</div>}
           <div className="modal-actions">
@@ -1400,6 +1410,7 @@ function PlaceForm({ initial, onSave, onClose, onPick, busy, isDemo = false, pla
     customName: initial?.customName || initial?.custom_name || 'Мак',
     visitDayOperationId: initial?.visitDayOperationId || crypto.randomUUID()
   }));
+  const [addressDraft, setAddressDraft] = useState(() => formatLocationLine(form));
   const [formError, setFormError] = useState('');
   const [ratingDraft, setRatingDraft] = useState(() => ({
     ...emptyRatingDraft(),
@@ -1455,7 +1466,7 @@ function PlaceForm({ initial, onSave, onClose, onPick, busy, isDemo = false, pla
         return;
       }
     }
-    await onSave({ ...form, markVisited, ratingDraft, photoBlob });
+    await onSave({ ...form, ...parseLocationLine(addressDraft), markVisited, ratingDraft, photoBlob: markVisited ? photoBlob : null });
   }
 
   return <Modal title={initial?.id ? 'Изменить место' : 'Добавить мак'}
@@ -1471,9 +1482,9 @@ function PlaceForm({ initial, onSave, onClose, onPick, busy, isDemo = false, pla
       <div className={cx('address-map-state', hasSelectedPoint && 'ready')}>
         <div><MapPin size={16} /><span>
           <b>{hasSelectedPoint ? 'Точка выбрана' : 'Точка ещё не выбрана'}</b>
-          <small>{hasSelectedPoint ? 'Координаты сохранены. Город и адрес определены автоматически — их можно исправить ниже.' : 'Сначала выбери ресторан на карте или поставь точку вручную.'}</small>
+          <small>{hasSelectedPoint ? 'Координаты выбраны. Проверь город и адрес ниже.' : 'Сначала выбери ресторан на карте или поставь точку вручную.'}</small>
         </span></div>
-        <button type="button" className="button secondary compact" onClick={() => onPick({ ...form, markVisited, ratingDraft, photoBlob })}>
+        <button type="button" className="button secondary compact" onClick={() => onPick({ ...form, ...parseLocationLine(addressDraft), markVisited, ratingDraft, photoBlob })}>
           {form.lat && form.lng ? 'Изменить' : 'Выбрать на карте'}
         </button>
       </div>
@@ -1482,8 +1493,8 @@ function PlaceForm({ initial, onSave, onClose, onPick, busy, isDemo = false, pla
         Город и адрес
         <input
           type="text"
-          value={formatLocationLine(form)}
-          onChange={event => setForm(old => ({ ...old, ...parseLocationLine(event.target.value) }))}
+          value={addressDraft}
+          onChange={event => setAddressDraft(event.target.value)}
           placeholder="Улица, дом, город, регион"
           maxLength={240}
         />
@@ -1552,7 +1563,7 @@ function PlaceForm({ initial, onSave, onClose, onPick, busy, isDemo = false, pla
       {formError && <div className="form-error">{formError}</div>}
       <div className="modal-actions">
         <button className="button ghost" type="button" onClick={onClose}>Отмена</button>
-        <button className="button primary" disabled={busy}>
+        <button className="button primary" disabled={busy || (markVisited && photoBusy)}>
           {busy ? 'Сохраняю…' : 'Добавить на карту'} <Plus size={16} />
         </button>
       </div>
@@ -1561,7 +1572,7 @@ function PlaceForm({ initial, onSave, onClose, onPick, busy, isDemo = false, pla
 }
 
 function PlaceDetails({
-  place, visits, ratings, favorites = [], favoriteSchemaReady = true, ratingSchemaReady, members, currentUser,
+  place, visits, calendarVisits, historyDate, onOpenHistory, ratings, favorites = [], favoriteSchemaReady = true, ratingSchemaReady, members, currentUser,
   placeImages = [], placeImagesSchemaReady = true, isDemo = false,
   onSaveImpression, onSavePlaceImage, onDeletePlaceImage, onToggleFavorite, onUnvisit, onOpenProfile,
   onClose, onDelete, onRename, onShareToGroup, busy
@@ -1845,7 +1856,7 @@ function PlaceDetails({
             onClick={() => onToggleFavorite?.(place)}>
             <Heart size={15} fill={isFavorite ? 'currentColor' : 'none'}/>
           </button>
-          {!editingDetails && <button className="detail-rename-button" type="button" title="Изменить название и адрес" aria-label="Изменить название и адрес" onClick={beginEditDetails}><Pencil size={14} /></button>}
+          {!editingDetails && <button className="detail-rename-button" type="button" title="Изменить название" aria-label="Изменить название" onClick={beginEditDetails}><Pencil size={14} /></button>}
           <button type="button" className="detail-share-inline" onClick={() => onShareToGroup?.(place)}
             title="Поделиться в сообщениях группы" aria-label="Поделиться в сообщениях группы"><MessageCircle size={14}/></button>
           <button className="detail-delete-inline" type="button" title="Убрать из моей коллекции" aria-label="Убрать из моей коллекции" onClick={() => onDelete(place)}><Trash2 size={14}/></button>
@@ -1880,6 +1891,8 @@ function PlaceDetails({
         {friend && impressionPersonCard(friend, friendVisit, friendRating, false)}
       </div>
 
+      <VisitCalendar key={place.id} days={calendarVisits.filter(row => row.restaurant_id === place.id)}
+        members={members} total={totalVisitCount} historyDate={historyDate} onOpenHistory={onOpenHistory}/>
       <div className="detail-coords"><MapPin size={12}/> {Number(place.lat).toFixed(4)}, {Number(place.lng).toFixed(4)}</div>
     </div>
   </div>;
@@ -2779,7 +2792,7 @@ function KeyboardShortcutsModal({ onClose }) {
   </Modal>;
 }
 
-function PersonalStatsCharts({ totalPlaces = 0, visits = [], ratings = [] }) {
+function PersonalStatsCharts({ totalPlaces = 0, visits = [], calendarVisits = [], ratings = [] }) {
   const visitedCount = new Set(visits.map(visit => visit.restaurant_id).filter(Boolean)).size;
   const progress = totalPlaces ? Math.min(1, visitedCount / totalPlaces) : 0;
   const circumference = 2 * Math.PI * 37;
@@ -2792,7 +2805,7 @@ function PersonalStatsCharts({ totalPlaces = 0, visits = [], ratings = [] }) {
       label: date.toLocaleDateString('ru-RU', { month: 'short' }).replace('.', '')
     };
   });
-  const monthlyCounts = months.map(month => visits.reduce((sum, visit) => {
+  const monthlyCounts = months.map(month => calendarVisits.reduce((sum, visit) => {
     const raw = visit.visited_on || visit.created_at;
     return raw && String(raw).slice(0, 7) === month.key ? sum + getVisitCount(visit) : sum;
   }, 0));
@@ -2825,7 +2838,7 @@ function PersonalStatsCharts({ totalPlaces = 0, visits = [], ratings = [] }) {
       </div>
     </div>
     <div className="stats-chart-card">
-      <div className="stats-chart-heading"><b>Посещения по месяцам</b><small>Последние шесть месяцев</small></div>
+      <div className="stats-chart-heading"><b>Посещения по месяцам</b><small>Визиты с известной датой за последние шесть месяцев</small></div>
       <div className="stats-month-bars">
         {months.map((month, index) => <div className="stats-month-column" key={month.key}>
           <span>{monthlyCounts[index] ? <AnimatedNumber value={monthlyCounts[index]}/> : ''}</span>
@@ -2949,7 +2962,7 @@ function StatsFavoritePlaces({ favorites = [], restaurants = [], members = [], p
   </section>;
 }
 
-function PersonalStatsPopup({ member, totalPlaces, restaurants, visits, ratings, favorites = [], comparisonRatings, showingAll, onOpenPlace, onClose }) {
+function PersonalStatsPopup({ member, totalPlaces, restaurants, visits, calendarVisits = [], ratings, favorites = [], comparisonRatings, showingAll, onOpenPlace, onClose }) {
   if (!member) return null;
   const ownVisits = visits.filter(row => row.user_id === member.user_id);
   const ownRatings = ratings.filter(row => row.user_id === member.user_id);
@@ -3021,7 +3034,8 @@ function PersonalStatsPopup({ member, totalPlaces, restaurants, visits, ratings,
           <strong className="stats-personal-kpi-value">{average === null ? '—' : <AnimatedNumber value={average} decimals={1}/>}</strong>
         </div>
       </div>
-      <PersonalStatsCharts totalPlaces={totalPlaces} visits={ownVisits} ratings={ownRatings}/>
+      <PersonalStatsCharts totalPlaces={totalPlaces} visits={ownVisits}
+        calendarVisits={calendarVisits.filter(row => row.user_id === member.user_id)} ratings={ownRatings}/>
       <TasteHeatmap ratings={ownRatings} comparisonRatings={comparisonRatings} title="Карта вкусов" comparisonLabel="Среднее других"/>
       <div className="stats-highlights">
         <div className="stats-highlight-card"><span><MapPin size={14}/> Чаще бываешь</span><b>{topCity}</b></div>
@@ -3050,7 +3064,7 @@ function PersonalStatsPopup({ member, totalPlaces, restaurants, visits, ratings,
   );
 }
 
-function StatsAggregateDashboard({showingAll,collection,groupsCount,restaurants,visits,ratings,favorites=[],members=[],onOpenPlace,onOpenProfile}) {
+function StatsAggregateDashboard({showingAll,collection,groupsCount,restaurants,visits,calendarVisits,ratings,favorites=[],members=[],onOpenPlace,onOpenProfile}) {
   const visitedCount=new Set(visits.map(row=>row.restaurant_id).filter(Boolean)).size;
   const totalVisitCount=visits.reduce((sum,row)=>sum+getVisitCount(row),0);
   const average=getGroupRatingSummary(ratings).average;
@@ -3058,7 +3072,7 @@ function StatsAggregateDashboard({showingAll,collection,groupsCount,restaurants,
     const date=new Date();date.setDate(1);date.setMonth(date.getMonth()-(5-index));
     return {key:date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0'),label:date.toLocaleDateString('ru-RU',{month:'short'}).replace('.','')};
   });
-  const byMonth=months.map(month=>visits.reduce((sum,row)=>String(row.visited_on||row.created_at||'').slice(0,7)===month.key?sum+getVisitCount(row):sum,0));
+  const byMonth=months.map(month=>calendarVisits.reduce((sum,row)=>String(row.visited_on||row.created_at||'').slice(0,7)===month.key?sum+getVisitCount(row):sum,0));
   const maxMonth=Math.max(1,...byMonth);
   const distribution=[1,2,3,4,5].map(score=>ratings.filter(row=>{const value=getRatingAverage(row);return value!==null&&Math.round(value)===score;}).length);
   const totalRatedReviews=distribution.reduce((sum,count)=>sum+count,0);
@@ -3183,12 +3197,12 @@ function StatsParticipants({members,visits,ratings,favorites=[],currentUserId,sh
   </section>;
 }
 
-function InsightsModal({initialTab,initialScope='group',initialStatsUserId=null,collection,restaurants,visits,ratings,favorites=[],members,currentUserId,events,activityReady,allGroupInsights,allGroupInsightsLoading,groupsCount=1,onLoadAllGroupInsights,onOpenPlace,onOpenProfile,onClose}) {
+function InsightsModal({initialTab,initialScope='group',initialStatsUserId=null,collection,restaurants,visits,calendarVisits,ratings,favorites=[],members,currentUserId,events,activityReady,allGroupInsights,allGroupInsightsLoading,allGroupInsightsError,groupsCount=1,onLoadAllGroupInsights,onOpenPlace,onOpenProfile,onClose}) {
   const tab=initialTab==='activity'?'activity':'stats';
   const [scope,setScope]=useState(initialScope==='all'?'all':'group');
   const [selectedStatsUserId,setSelectedStatsUserId]=useState(initialStatsUserId);
   const showingAll=scope==='all';
-  const data=showingAll&&allGroupInsights?allGroupInsights:{restaurants,visits,ratings,favorites,members,events,collectionNames:{}};
+  const data=showingAll&&allGroupInsights?allGroupInsights:{restaurants,visits,calendarVisits,ratings,favorites,members,events,collectionNames:{}};
   const viewRestaurants=data.restaurants||[];
   const viewVisits=data.visits||[];
   const viewRatings=data.ratings||[];
@@ -3196,7 +3210,7 @@ function InsightsModal({initialTab,initialScope='group',initialStatsUserId=null,
   const viewMembers=data.members||[];
   const viewEvents=data.events||[];
   const selectedMember=viewMembers.find(member=>member.user_id===selectedStatsUserId)||null;
-  const changeScope=next=>{setScope(next);setSelectedStatsUserId(null);if(next==='all'&&!allGroupInsights&&!allGroupInsightsLoading)onLoadAllGroupInsights?.();};
+  const changeScope=next=>{setScope(next);setSelectedStatsUserId(null);if(next==='all'&&!allGroupInsights&&!allGroupInsightsLoading&&!allGroupInsightsError)onLoadAllGroupInsights?.();};
 
   return <>
   <Modal title={tab==='stats'?'Статистика':'История'}
@@ -3206,11 +3220,13 @@ function InsightsModal({initialTab,initialScope='group',initialStatsUserId=null,
       <button type="button" className={!showingAll?'active':''} onClick={()=>changeScope('group')}>Эта группа</button>
       <button type="button" className={showingAll?'active':''} onClick={()=>changeScope('all')}>Все группы</button>
     </div>
-    {tab==='stats'&&showingAll&&!allGroupInsights&&allGroupInsightsLoading
+    {showingAll&&!allGroupInsights&&allGroupInsightsError
+      ? <div className="insight-empty"><p>{allGroupInsightsError}</p><button className="button secondary" onClick={onLoadAllGroupInsights}>Повторить</button></div>
+      : showingAll&&!allGroupInsights
       ? <div className="insight-empty"><LoaderCircle size={20} className="spin"/><b>Собираю общую статистику…</b></div>
       : tab==='stats' ? <div className="insights-content stats-dashboard stats-rebuilt-dashboard">
         <StatsAggregateDashboard showingAll={showingAll} collection={collection} groupsCount={groupsCount}
-          restaurants={viewRestaurants} visits={viewVisits} ratings={viewRatings}
+          restaurants={viewRestaurants} visits={viewVisits} calendarVisits={data.calendarVisits || []} ratings={viewRatings}
           favorites={viewFavorites} members={viewMembers} onOpenPlace={onOpenPlace} onOpenProfile={onOpenProfile}/>
         <StatsParticipants members={viewMembers} visits={viewVisits} ratings={viewRatings}
           favorites={viewFavorites} currentUserId={currentUserId} showingAll={showingAll}
@@ -3242,7 +3258,7 @@ function InsightsModal({initialTab,initialScope='group',initialStatsUserId=null,
   </Modal>
   {tab==='stats'&&selectedMember&&<PersonalStatsPopup member={{...selectedMember,currentUserId}}
     showingAll={showingAll} totalPlaces={viewRestaurants.length}
-    restaurants={viewRestaurants} visits={viewVisits} ratings={viewRatings} favorites={viewFavorites}
+    restaurants={viewRestaurants} visits={viewVisits} calendarVisits={data.calendarVisits || []} ratings={viewRatings} favorites={viewFavorites}
     comparisonRatings={viewRatings.filter(rating=>rating.user_id!==selectedMember.user_id)}
     onOpenPlace={onOpenPlace} onClose={()=>setSelectedStatsUserId(null)}/>}
   </>;
@@ -3259,6 +3275,10 @@ function App() {
   const [demoActiveUser, setDemoActiveUser] = useState('demo-me');
   const [collection, setCollection] = useState(null);
   const [availableGroups, setAvailableGroups] = useState([]);
+  const [collectionSaves, setCollectionSaves] = useState(null);
+  const groupLoadVersion = useRef(0);
+  const switchingGroupRef = useRef(null);
+  const activeGroupRef = useRef(null);
   const [groupColors, setGroupColors] = useState({});
   const [showGroupManager, setShowGroupManager] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -3289,6 +3309,7 @@ function App() {
   const [activityEvents, setActivityEvents] = useState([]);
   const [allGroupInsights, setAllGroupInsights] = useState(null);
   const [allGroupInsightsLoading, setAllGroupInsightsLoading] = useState(false);
+  const [allGroupInsightsError, setAllGroupInsightsError] = useState('');
   const [chatMode, setChatMode] = useState('group');
   const [chatTargetUserId, setChatTargetUserId] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
@@ -3317,6 +3338,9 @@ function App() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [historyVisiblePlaceIds, setHistoryVisiblePlaceIds] = useState(null);
+  const [historyDate, setHistoryDate] = useState('');
+  const [historyRequest, setHistoryRequest] = useState(null);
+  const calendarVisits = useMemo(() => datedVisits(visits, visitDays), [visits, visitDays]);
   const [selectedId, setSelectedId] = useState(null);
 
   const [showAdd, setShowAdd] = useState(false);
@@ -3411,38 +3435,6 @@ function App() {
     }).catch(() => {});
     return () => { alive = false; };
   }, [activeUser?.id, isDemo]);
-
-  useEffect(() => {
-    if (isDemo || !currentUser?.id || !collection?.id) return;
-    // Do not copy a previous account's in-memory map into another account's
-    // offline snapshot while auth/group state is still switching.
-    if (session?.user?.id !== currentUser.id
-      || !members.some(member => member.user_id === currentUser.id)) return;
-    const snapshot = {
-      collection,
-      availableGroups,
-      members,
-      restaurants,
-      visits,
-      visitDays,
-      visitDaySchemaReady,
-      ratings,
-      placeFavorites,
-      placeCardImages,
-      activityEvents,
-      favoriteSchemaReady,
-      placeCardImagesSchemaReady,
-      ratingSchemaReady,
-      saveSchemaReady,
-      activitySchemaReady,
-      savedAt: Date.now()
-    };
-    void saveMapSnapshot(currentUser.id, collection.id, snapshot).catch(error => {
-      console.warn('[МЗС offline] Не удалось сохранить снимок карты:', error);
-    });
-  }, [isDemo, currentUser?.id, session?.user?.id, collection?.id, availableGroups, members, restaurants, visits, visitDays, visitDaySchemaReady, ratings, placeFavorites, placeCardImages, activityEvents, favoriteSchemaReady, placeCardImagesSchemaReady, ratingSchemaReady, saveSchemaReady, activitySchemaReady]);
-
-  const canSeeAdminPanel = isAdmin || (!isDemo && ADMIN_PANEL_UI_USER_IDS.has(currentUser?.id));
 
   // The holiday theme is a public global setting. Admin changes arrive through Realtime;
   // focus refresh also recovers cleanly after a tab has been suspended.
@@ -3954,11 +3946,11 @@ function App() {
 
   const applyDemo = useCallback((next) => {
     setDemoState(next); saveDemoState(next);
-    setRestaurants(next.restaurants || []); setVisits(next.visits || []); setRatings(next.ratings || []); setPlaceFavorites(next.placeFavorites || []); setActivityEvents(next.activityEvents || []); setRatingSchemaReady(true); setMembers((next.members || []).map(member => ({ ...member, color_hex: member.color_hex || getMemberColor(member.user_id) }))); setCollection(next.collection || null);
+    setRestaurants(next.restaurants || []); setVisits(next.visits || []); setVisitDays(next.visitDays || []); setRatings(next.ratings || []); setPlaceFavorites(next.placeFavorites || []); setActivityEvents(next.activityEvents || []); setRatingSchemaReady(true); setMembers((next.members || []).map(member => ({ ...member, color_hex: member.color_hex || getMemberColor(member.user_id) }))); setCollection(next.collection || null);
     setCurrentUser({ id: 'demo-me', email: 'demo@our-macs.local' }); setIsDemo(true); setNeedsGroup(false); setBooting(false);
   }, []);
 
-  const loadGroupFromServer = useCallback(async (user, preferredCollectionId = null) => {
+  const loadGroupFromServer = useCallback(async (user, preferredCollectionId, isCurrent) => {
     if (!supabase || !user) return;
     const pendingRaw = localStorage.getItem(AVATAR_PENDING_KEY);
     if (pendingRaw) {
@@ -3975,7 +3967,9 @@ function App() {
     const { data: memberships, error: memberError } = await supabase
       .from('members').select('collection_id').eq('user_id', user.id);
     if (memberError) throw memberError;
+    if (!isCurrent()) return;
     if (!memberships?.length) {
+      activeGroupRef.current = null;
       setAvailableGroups([]); setGroupColors({});
       setCollection(null); setMembers([]); setProfileDirectoryMembers([]); setRestaurants([]); setVisits([]); setVisitDays([]); setVisitDaySchemaReady(true); setRatings([]);
       setPlaceFavorites([]); setFavoriteSchemaReady(true);
@@ -3990,7 +3984,6 @@ function App() {
       .from('collections').select('*').in('id', groupIds).order('created_at', { ascending: true });
     if (groupsError) throw groupsError;
     const groups = groupRows || [];
-    setAvailableGroups(groups);
 
     const remembered = localStorage.getItem('our-macs-current-collection');
     const collectionId = preferredCollectionId && groupIds.includes(preferredCollectionId)
@@ -4072,7 +4065,6 @@ function App() {
         .filter(member => member.collection_id === group.id)
         .map(member => profileByUser.get(member.user_id)?.color_hex || getMemberColor(member.user_id)))
     ]));
-    setGroupColors(nextGroupColors);
     const signedAvatarEntries = await Promise.all(profileRows.filter(profile =>
       profile.avatar_path
     ).map(async profile => {
@@ -4103,7 +4095,6 @@ function App() {
         cover_url: signedCoverByUser.get(member.user_id) || null
       };
     });
-    setProfileDirectoryMembers(enrichedDirectoryMembers);
     const enrichedMembers = memberRowsSafe.map(member => {
       const profile = profileByUser.get(member.user_id);
       return {
@@ -4209,7 +4200,7 @@ function App() {
     }
 
     const saveProbe = await supabase.from('collection_place_saves')
-      .select('restaurant_id').eq('collection_id', collectionId).limit(1);
+      .select('restaurant_id,user_id').eq('collection_id', collectionId);
     const savesAvailable = !saveProbe.error || !/collection_place_saves|schema cache|does not exist/i.test(saveProbe.error.message || '');
     if (saveProbe.error && savesAvailable) throw saveProbe.error;
 
@@ -4218,92 +4209,82 @@ function App() {
     const activityAvailable = !activityResult.error || !/collection_activity|schema cache|does not exist/i.test(activityResult.error.message || '');
     if (activityResult.error && activityAvailable) throw activityResult.error;
 
-    setCollection(group);
-    setMembers(enrichedMembers);
-    setRestaurants(placeRows);
-    setVisits(visitRows);
-    setVisitDays(visitDayRows);
-    setVisitDaySchemaReady(visitDaysAvailable);
-    setRatings(ratingRows);
-    setPlaceFavorites(favoriteRows);
-    setFavoriteSchemaReady(favoritesAvailable);
-    setPlaceCardImages(placeImageRows);
-    setPlaceCardImagesSchemaReady(placeImagesAvailable);
-    setRatingSchemaReady(ratingsAvailable);
-    setSaveSchemaReady(savesAvailable);
-    setActivitySchemaReady(activityAvailable);
-    setActivityEvents(activityAvailable ? (activityResult.data || []) : []);
-    setNeedsGroup(false);
-    setCurrentUser(user);
-    setSession(prev => prev?.user?.id === user.id ? prev : { user });
-    setBooting(false);
-    localStorage.setItem('our-macs-current-collection', collectionId);
+    return {
+      collection: group, availableGroups: groups, groupColors: nextGroupColors,
+      members: enrichedMembers, profileDirectoryMembers: enrichedDirectoryMembers,
+      restaurants: placeRows, visits: visitRows, visitDays: visitDayRows, confirmed: true,
+      ratings: ratingRows, placeFavorites: favoriteRows, placeCardImages: placeImageRows,
+      saves: saveProbe.data ?? null, activityEvents: activityResult.data || [],
+      visitDaySchemaReady: visitDaysAvailable, favoriteSchemaReady: favoritesAvailable,
+      placeCardImagesSchemaReady: placeImagesAvailable, ratingSchemaReady: ratingsAvailable,
+      saveSchemaReady: savesAvailable, activitySchemaReady: activityAvailable
+    };
   }, []);
 
   const loadGroup = useCallback(async (user, preferredCollectionId = null) => {
     if (!user?.id) return;
+    if (switchingGroupRef.current && preferredCollectionId !== switchingGroupRef.current) return;
+    const request = ++groupLoadVersion.current;
+    const isCurrent = () => groupLoadVersion.current === request;
+    let data;
+    let online = false;
     try {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        throw new Error('Сеть недоступна');
-      }
-      await loadGroupFromServer(user, preferredCollectionId);
-      setIsOnline(true);
-      setOfflineSyncStatus('online');
+      if (navigator.onLine === false) throw new Error('Сеть недоступна');
+      data = await loadGroupFromServer(user, preferredCollectionId, isCurrent);
+      if (!data || !isCurrent()) return;
+      online = true;
+      await saveMapSnapshot(user.id, data.collection.id, data).catch(() => {});
     } catch (loadError) {
-      let snapshot = null;
-      try {
-        const requestedGroup = preferredCollectionId || localStorage.getItem('our-macs-current-collection');
-        snapshot = await readMapSnapshot(user.id, requestedGroup);
-        // The remembered group can belong to a different account on this device.
-        // On initial login, fall back to this account's most recently saved group.
-        if (!snapshot && !preferredCollectionId) {
-          snapshot = await readMapSnapshot(user.id);
-        }
-      } catch {
-        // IndexedDB may be unavailable or disabled; preserve the original network error below.
-      }
+      if (!isCurrent()) return;
+      const requestedGroup = preferredCollectionId || localStorage.getItem('our-macs-current-collection');
+      const snapshot = await readMapSnapshot(user.id, requestedGroup).catch(() => null)
+        || (!preferredCollectionId && await readMapSnapshot(user.id).catch(() => null));
       if (!snapshot?.data?.collection?.id) throw loadError;
-
-      const pendingChanges = await getPendingMapChanges(user.id).catch(() => []);
-      const cached = await applyPendingChangesToSnapshot(snapshot.data, pendingChanges, user.id);
-      const cachedGroups = cached.availableGroups || [cached.collection];
-      setAvailableGroups(cachedGroups);
-      setCollection(cached.collection);
-      setGroupColors(Object.fromEntries(cachedGroups.map(group => [
-        group.id,
-        getGroupColor(group.id, group.id === cached.collection.id
-          ? (cached.members || []).map(member => member.color_hex || getMemberColor(member.user_id))
-          : [])
-      ])));
-      setMembers(cached.members || []);
-      setProfileDirectoryMembers(cached.members || []);
-      setRestaurants(cached.restaurants || []);
-      setVisits(cached.visits || []);
-      setVisitDays(cached.visitDays || []);
-      setVisitDaySchemaReady(cached.visitDaySchemaReady !== false);
-      setRatings(cached.ratings || []);
-      setPlaceFavorites(cached.placeFavorites || []);
-      setPlaceCardImages(cached.placeCardImages || []);
-      setActivityEvents(cached.activityEvents || []);
-      setFavoriteSchemaReady(cached.favoriteSchemaReady !== false);
-      setPlaceCardImagesSchemaReady(cached.placeCardImagesSchemaReady !== false);
-      setRatingSchemaReady(cached.ratingSchemaReady !== false);
-      setSaveSchemaReady(cached.saveSchemaReady !== false);
-      setActivitySchemaReady(cached.activitySchemaReady !== false);
-      setNeedsGroup(false);
-      setCurrentUser(user);
-      setSession(prev => prev?.user?.id === user.id ? prev : { user });
-      setBooting(false);
-      localStorage.setItem('our-macs-current-collection', cached.collection.id);
-      wasOfflineRef.current = true;
-      setIsOnline(false);
-      setOfflineSyncStatus('offline');
-      try { setPendingSyncCount(await getPendingMapChangeCount(user.id)); } catch {}
+      data = snapshot.data;
     }
+
+    const pendingChanges = await getPendingMapChanges(user.id).catch(() => []);
+    const cached = await applyPendingChangesToSnapshot(data, pendingChanges, user.id);
+    if (!isCurrent()) return;
+    activeGroupRef.current = cached.collection.id;
+    setCollectionSaves(cached.saves ?? null);
+    const cachedGroups = cached.availableGroups || [cached.collection];
+    setAvailableGroups(cachedGroups);
+    setCollection(cached.collection);
+    setGroupColors(cached.groupColors || Object.fromEntries(cachedGroups.map(group => [
+      group.id,
+      getGroupColor(group.id, group.id === cached.collection.id
+        ? (cached.members || []).map(member => member.color_hex || getMemberColor(member.user_id))
+        : [])
+    ])));
+    setMembers(cached.members || []);
+    setProfileDirectoryMembers(cached.profileDirectoryMembers || cached.members || []);
+    setRestaurants(cached.restaurants || []);
+    setVisits(cached.visits || []);
+    setVisitDays(cached.visitDays || []);
+    setVisitDaySchemaReady(cached.visitDaySchemaReady !== false);
+    setRatings(cached.ratings || []);
+    setPlaceFavorites(cached.placeFavorites || []);
+    setPlaceCardImages(cached.placeCardImages || []);
+    setActivityEvents((cached.activityEvents || []).filter(row => row.collection_id === cached.collection.id));
+    setFavoriteSchemaReady(cached.favoriteSchemaReady !== false);
+    setPlaceCardImagesSchemaReady(cached.placeCardImagesSchemaReady !== false);
+    setRatingSchemaReady(cached.ratingSchemaReady !== false);
+    setSaveSchemaReady(cached.saveSchemaReady !== false);
+    setActivitySchemaReady(cached.activitySchemaReady !== false);
+    setNeedsGroup(false);
+    setCurrentUser(user);
+    setSession(prev => prev?.user?.id === user.id ? prev : { user });
+    setBooting(false);
+    localStorage.setItem('our-macs-current-collection', cached.collection.id);
+    if (!online) wasOfflineRef.current = true;
+    setIsOnline(online);
+    setOfflineSyncStatus(online ? (pendingChanges.length ? 'pending' : 'online') : 'offline');
+    setPendingSyncCount(pendingChanges.length);
   }, [loadGroupFromServer]);
 
   const refreshGroup = useCallback(async () => {
-    if (isDemo) return;
+    if (isDemo || activeGroupRef.current !== collection?.id) return;
     try { await loadGroup(currentUser, collection?.id); } catch (err) { notify(err.message || 'Ошибка синхронизации'); }
   }, [isDemo, currentUser, collection?.id, loadGroup, notify]);
 
@@ -4341,6 +4322,7 @@ function App() {
         if (!alive) return;
         setPendingSyncCount(result.remaining);
         setOfflineSyncStatus(result.remaining ? 'pending' : 'online');
+        if (result.error) notify('Не удалось синхронизировать изменения. ' + (result.error.message || 'Ошибка сервера.'));
         if (result.synced > 0 || needsReconnectRefresh) {
           const selectedOfflinePlace = restaurants.find(place => place.id === selectedId && place.offline_pending);
           if (!result.error) wasOfflineRef.current = false;
@@ -4359,7 +4341,7 @@ function App() {
     };
     void syncPendingChanges();
     return () => { alive = false; };
-  }, [isDemo, currentUser?.id, isOnline, refreshGroup, restaurants, selectedId]);
+  }, [isDemo, currentUser?.id, isOnline, refreshGroup, restaurants, selectedId, notify]);
 
   useEffect(() => {
     if (isDemo || !supabase || !currentUser?.id || !collection?.id || !favoriteSchemaReady) return undefined;
@@ -4395,11 +4377,12 @@ function App() {
 
   const loadAllGroupInsights = useCallback(async () => {
     if (isDemo) {
-      setAllGroupInsights({ restaurants, visits, ratings, favorites: placeFavorites, members, events: activityEvents, collectionNames: {} });
+      setAllGroupInsights({ restaurants, visits, calendarVisits, ratings, favorites: placeFavorites, members, events: activityEvents, collectionNames: {} });
       return;
     }
     const groupIds = [...new Set((availableGroups || []).map(group => group.id).filter(Boolean))];
     if (!groupIds.length) return;
+    setAllGroupInsightsError('');
     setAllGroupInsightsLoading(true);
     try {
       const [linkResult, memberResult, eventResult] = await Promise.all([
@@ -4409,6 +4392,7 @@ function App() {
       ]);
       if (linkResult.error) throw linkResult.error;
       if (memberResult.error) throw memberResult.error;
+      if (eventResult.error) throw eventResult.error;
       const memberById = new Map();
       (memberResult.data || []).forEach(member => {
         if (!member.user_id) return;
@@ -4439,13 +4423,15 @@ function App() {
       const placeIds = [...restaurantsById.keys()];
       const userIds = [...memberById.keys()];
       let allVisits = [];
+      let allDays = [];
       let allRatings = [];
       let allFavorites = [];
       if (placeIds.length && userIds.length) {
-        const [visitResult, ratingResult, favoriteResult] = await Promise.all([
+        const [visitResult, ratingResult, favoriteResult, dayResult] = await Promise.all([
           supabase.from('place_visits').select('*').in('restaurant_id', placeIds).in('user_id', userIds),
           supabase.from('place_ratings').select('*').in('restaurant_id', placeIds).in('user_id', userIds),
-          supabase.from('place_favorites').select('*').in('restaurant_id', placeIds).in('user_id', userIds)
+          supabase.from('place_favorites').select('*').in('restaurant_id', placeIds).in('user_id', userIds),
+          supabase.from('place_visit_days').select('*').in('restaurant_id', placeIds).in('user_id', userIds)
         ]);
         if (visitResult.error) throw visitResult.error;
         if (ratingResult.error && !/place_ratings|schema cache|does not exist/i.test(ratingResult.error.message || '')) throw ratingResult.error;
@@ -4454,11 +4440,13 @@ function App() {
             || /place_favorites|schema cache|does not exist|relation/i.test(favoriteResult.error.message || '');
           if (!missingFavoritesTable) throw favoriteResult.error;
         } else allFavorites = favoriteResult.data || [];
+        if (dayResult.error && dayResult.error.code !== 'PGRST205') throw dayResult.error;
+        allDays = dayResult.data || [];
         allVisits = visitResult.data || [];
         allRatings = ratingResult.data || [];
       }
       setAllGroupInsights({
-        restaurants: [...restaurantsById.values()], visits: allVisits, ratings: allRatings, favorites: allFavorites,
+        restaurants: [...restaurantsById.values()], visits: allVisits, calendarVisits: datedVisits(allVisits, allDays), ratings: allRatings, favorites: allFavorites,
         members: [...memberById.values()].map(member => ({
           ...member,
           ...(directoryById.get(member.user_id) || {}),
@@ -4466,9 +4454,9 @@ function App() {
         })), events: eventResult.error ? [] : (eventResult.data || []),
         collectionNames: Object.fromEntries((availableGroups || []).map(group => [group.id, group.name || 'Группа']))
       });
-    } catch (error) { notify(error.message || 'Не удалось собрать статистику всех групп'); }
+    } catch (error) { setAllGroupInsightsError(error.message || 'Не удалось собрать статистику всех групп'); }
     finally { setAllGroupInsightsLoading(false); }
-  }, [isDemo, availableGroups, restaurants, visits, ratings, members, activityEvents, profileDirectoryMembers, placeFavorites, notify]);
+  }, [isDemo, availableGroups, restaurants, visits, calendarVisits, ratings, members, activityEvents, profileDirectoryMembers, placeFavorites, notify]);
 
   // Load all-group totals for a standalone personal-statistics window opened from a mini profile.
   useEffect(() => {
@@ -4486,9 +4474,9 @@ function App() {
   // Preload aggregate data as soon as the statistics/history modal opens.
   // This keeps the "Все группы" switch responsive rather than starting its query on click.
   useEffect(() => {
-    if (!showInsights || isDemo || allGroupInsights || allGroupInsightsLoading || !availableGroups.length) return;
+    if (!showInsights || isDemo || allGroupInsights || allGroupInsightsLoading || allGroupInsightsError || !availableGroups.length) return;
     loadAllGroupInsights();
-  }, [showInsights, isDemo, allGroupInsights, allGroupInsightsLoading, availableGroups.length, loadAllGroupInsights]);
+  }, [showInsights, isDemo, allGroupInsights, allGroupInsightsLoading, allGroupInsightsError, availableGroups.length, loadAllGroupInsights]);
 
   const readCursorRef = useRef({});
   const markConversationRead = useCallback(async (conversationKey, readThroughAt) => {
@@ -4835,7 +4823,12 @@ function App() {
       else notify('Не удалось записать событие в историю');
       return;
     }
-    setActivityEvents(old => [...(data || rows), ...old].slice(0, 60));
+    setActivityEvents(old => {
+      if (collection?.id !== activeGroupRef.current) return old;
+      const entries = (data || rows).filter(row => row.collection_id === collection?.id);
+      const ids = new Set(entries.map(row => row.id).filter(Boolean));
+      return [...entries, ...old.filter(row => row.collection_id === collection?.id && !ids.has(row.id))].slice(0, 60);
+    });
     const activityIds = (data || []).map(row => row.id).filter(Boolean);
     if (activityIds.length && currentUser?.id) {
       void (async () => {
@@ -4853,7 +4846,7 @@ function App() {
         }
       })();
     }
-  }, [isDemo, activeUser?.id, currentUser?.id, activitySchemaReady, notify]);
+  }, [isDemo, activeUser?.id, currentUser?.id, collection?.id, activitySchemaReady, notify]);
 
   const refreshChatUnreadCount = useCallback(async () => {
     if (isDemo || !currentUser?.id || !supabase) {
@@ -5065,9 +5058,9 @@ function App() {
       const query = direct
         ? supabase.from('direct_messages').select('*')
             .or(`and(sender_id.eq.${currentUser.id},recipient_id.eq.${chatTargetUserId}),and(sender_id.eq.${chatTargetUserId},recipient_id.eq.${currentUser.id})`)
-            .order('created_at', { ascending: true }).limit(150)
+            .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(150)
         : supabase.from('group_messages').select('*').eq('collection_id', collection.id)
-            .order('created_at', { ascending: true }).limit(150);
+            .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(150);
       const { data, error } = await query;
       if (!alive) return;
       if (error) {
@@ -5076,7 +5069,9 @@ function App() {
         console.warn('Chat messages failed to load:', error);
         return;
       }
-      setChatMessages(data || []); setChatSchemaReady(true);
+      setChatMessages(old => [...new Map([...(data || []).reverse(), ...old].map(row => [row.id, row])).values()]
+        .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)).slice(-150));
+      setChatSchemaReady(true);
     };
     loadMessages();
     const channel = supabase.channel(direct ? 'mzs-dm-' + [currentUser.id, chatTargetUserId].sort().join('-') : 'mzs-chat-' + collection.id);
@@ -5259,7 +5254,7 @@ function App() {
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!alive) return;
       setSession(nextSession); setCurrentUser(nextSession?.user || null);
-      if (!nextSession) { setCollection(null); setAvailableGroups([]); setGroupColors({}); setMembers([]); setRestaurants([]); setVisits([]); setVisitDays([]); setVisitDaySchemaReady(true); setRatings([]); setNeedsGroup(false); }
+      if (!nextSession) { groupLoadVersion.current += 1; activeGroupRef.current = null; setCollection(null); setAvailableGroups([]); setGroupColors({}); setMembers([]); setRestaurants([]); setVisits([]); setVisitDays([]); setVisitDaySchemaReady(true); setRatings([]); setNeedsGroup(false); }
       else setTimeout(() => loadGroup(nextSession.user).catch(err => { notify(err.message); setBooting(false); }), 0);
     });
     return () => { alive = false; authListener.subscription.unsubscribe(); };
@@ -5352,9 +5347,9 @@ function App() {
 
   useEffect(() => {
     if (!isDemo || !collection) return;
-    saveDemoState({ ...demoState, restaurants, visits, ratings, members, collection, activityEvents });
-    setDemoState(old => ({ ...old, restaurants, visits, ratings, members, collection, activityEvents }));
-  }, [isDemo, restaurants, visits, ratings, members, collection, activityEvents]);
+    saveDemoState({ ...demoState, restaurants, visits, visitDays, ratings, members, collection, activityEvents });
+    setDemoState(old => ({ ...old, restaurants, visits, visitDays, ratings, members, collection, activityEvents }));
+  }, [isDemo, restaurants, visits, visitDays, ratings, members, collection, activityEvents]);
 
   useEffect(() => {
     if (isDemo || !collection?.id || !supabase) return;
@@ -5400,7 +5395,8 @@ function App() {
   useEffect(() => { setAllGroupInsights(null); }, [availableGroups]);
 
   const switchGroup = useCallback(async (groupId) => {
-    if (!currentUser || groupId === collection?.id) return;
+    if (!currentUser || groupId === collection?.id || switchingGroupRef.current) return;
+    switchingGroupRef.current = groupId;
     setBooting(true);
     try {
       await loadGroup(currentUser, groupId);
@@ -5411,6 +5407,8 @@ function App() {
       notify(error.message || 'Не удалось переключить группу');
       setBooting(false);
       return false;
+    } finally {
+      if (switchingGroupRef.current === groupId) switchingGroupRef.current = null;
     }
   }, [currentUser, collection?.id, loadGroup, notify]);
 
@@ -5587,6 +5585,13 @@ function App() {
   const handleAddPlace = useCallback(async (form) => {
     if (!form.name.trim()) { notify('Не указано название места'); return; }
     const markVisited = form.markVisited !== false;
+    const matchingPlace = restaurants.find(place => place.source === form.source && place.source_id === form.source_id);
+    if (markVisited && matchingPlace && visits.some(visit => visit.restaurant_id === matchingPlace.id && visit.user_id === activeUser?.id)) {
+      setSelectedId(matchingPlace.id);
+      setShowAdd(false);
+      notify('У тебя уже есть посещение. Добавить визит можно в карточке мака.');
+      return;
+    }
     const visitCount = markVisited ? Math.max(1, Math.min(999, Math.floor(Number(form.visitCount) || 1))) : 0;
     const personalNote = markVisited ? String(form.note || '').trim() : '';
     const lat = form.lat === '' || form.lat == null ? null : Number(form.lat);
@@ -5620,7 +5625,7 @@ function App() {
       };
       const scoreCount = Object.values(impressionScores).filter(score => score >= 1 && score <= 5).length;
       const hasCompleteRating = scoreCount === RATING_CATEGORIES.length;
-      let firstVisitedOn = form.visitedOn || today();
+      const firstVisitedOn = form.visitedOn || today();
       const addImpressionDetails = {
         rated: hasCompleteRating,
         rating_changed: hasCompleteRating,
@@ -5692,6 +5697,7 @@ function App() {
             id: crypto.randomUUID(), restaurant_id: id, user_id: currentUser.id,
             visited_on: firstVisitedOn, visit_count: visitCount, note: personalNote, created_at: now
           }, ...old]);
+          setVisitDays(old => [{ restaurant_id: id, user_id: currentUser.id, visited_on: firstVisitedOn, visit_count: visitCount }, ...old]);
         }
         if (markVisited && hasCompleteRating) {
           setRatings(old => [{
@@ -5716,6 +5722,7 @@ function App() {
             ? [{ id: crypto.randomUUID(), restaurant_id: id, user_id: activeUser.id, ...impressionScores, updated_at: now }, ...ratings.filter(rating => !(rating.restaurant_id === id && rating.user_id === activeUser.id))]
             : ratings;
           setRestaurants(nextRestaurants); setVisits(nextVisits); setRatings(nextRatings); setSelectedId(id);
+          if (markVisited) setVisitDays(old => [{ ...newVisit }, ...old]);
           await logActivity([collection?.id], 'place_added', place, { visited: markVisited, suggested: !markVisited, rated: markVisited && hasCompleteRating });
           if (markVisited && (personalNote || hasCompleteRating)) {
             await logActivity([collection?.id], 'impression_saved', place, addImpressionDetails);
@@ -5757,40 +5764,16 @@ function App() {
           if (saveError) throw saveError;
         }
 
-        if (markVisited) {
-          const { data: existingVisit, error: existingVisitError } = await supabase.from('place_visits')
-            .select('visited_on').eq('restaurant_id', place.id).eq('user_id', currentUser.id).maybeSingle();
-          if (existingVisitError) throw existingVisitError;
-          firstVisitedOn = existingVisit?.visited_on || firstVisitedOn;
-          addImpressionDetails.visited_on = firstVisitedOn;
-          const { error: visitError } = await supabase.from('place_visits').upsert({
-            restaurant_id: place.id, user_id: currentUser.id,
-            visited_on: firstVisitedOn, visit_count: visitCount, note: personalNote
-          }, { onConflict: 'restaurant_id,user_id' });
-          if (visitError) throw visitError;
-          const { error: visitDayError } = await supabase.rpc('mzs_record_place_visit_day', {
-            p_operation_id: form.visitDayOperationId || crypto.randomUUID(),
-            p_restaurant_id: place.id,
-            p_visited_on: firstVisitedOn,
-            p_visit_count_delta: visitCount
-          });
-          if (visitDayError) {
-            setVisitDaySchemaReady(false);
-            throw new Error('Чтобы записывать даты каждого посещения, выполни supabase/migrate-v30.sql в SQL Editor Supabase.');
-          }
-        }
-        if (markVisited && hasCompleteRating) {
-          const { error: ratingError } = await supabase.from('place_ratings').upsert({
-            restaurant_id: place.id, user_id: currentUser.id, ...impressionScores,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'restaurant_id,user_id' });
-          if (ratingError) {
-            if (/place_ratings|schema cache|does not exist/i.test(ratingError.message || '')) {
-              setRatingSchemaReady(false);
-              throw new Error('Для оценок выполни supabase/migrate-v7.sql в Supabase SQL Editor.');
-            }
-            throw ratingError;
-          }
+        const visitSaved = markVisited && await saveVisit(supabase, place.id, {
+          operationId: form.visitDayOperationId, visitedOn: firstVisitedOn, visitCount,
+          note: personalNote, scores: hasCompleteRating ? impressionScores : null, addOnly: true
+        });
+        if (markVisited && !visitSaved) {
+          await refreshGroup();
+          setSelectedId(place.id);
+          setShowAdd(false);
+          notify('У тебя уже есть посещение. Добавить визит можно в карточке мака.');
+          return;
         }
         await refreshGroup();
         setSelectedId(place.id);
@@ -5862,6 +5845,7 @@ function App() {
     setBusy(true);
     try {
       if (isDemo) {
+        setVisitDays(old => old.filter(item => !(item.restaurant_id === place.id && item.user_id === activeUser.id)));
         setVisits(old => old.filter(item => !(item.restaurant_id === place.id && item.user_id === activeUser.id)));
         setRatings(old => old.filter(item => !(item.restaurant_id === place.id && item.user_id === activeUser.id)));
         setPlaceCardImages(old => old.filter(item => !(item.restaurant_id === place.id && item.user_id === activeUser.id)));
@@ -5870,19 +5854,7 @@ function App() {
         const photoRemoved = await deletePlaceCardImage(place, { silent: true });
         if (!photoRemoved) throw new Error('Не удалось удалить твоё фото. Посещение оставлено без изменений.');
 
-        const { error: ratingError } = await supabase.from('place_ratings').delete()
-          .eq('restaurant_id', place.id).eq('user_id', currentUser.id);
-        if (ratingError && !/place_ratings|schema cache|does not exist/i.test(ratingError.message || '')) throw ratingError;
-        if (ratingError) setRatingSchemaReady(false);
-
-        const { error: visitError } = await supabase.from('place_visits').delete()
-          .eq('restaurant_id', place.id).eq('user_id', currentUser.id);
-        if (visitError) throw visitError;
-        if (visitDaySchemaReady) {
-          const { error: visitDayDeleteError } = await supabase.from('place_visit_days').delete()
-            .eq('restaurant_id', place.id).eq('user_id', currentUser.id);
-          if (visitDayDeleteError) throw visitDayDeleteError;
-        }
+        await deleteVisit(supabase, place.id);
 
         setRatings(old => old.filter(item => !(item.restaurant_id === place.id && item.user_id === currentUser.id)));
         setVisits(old => old.filter(item => !(item.restaurant_id === place.id && item.user_id === currentUser.id)));
@@ -5941,9 +5913,9 @@ function App() {
     const note = String(impression.note || '').trim();
     const previousVisit = visits.find(item => item.restaurant_id === place.id && item.user_id === activeUser.id) || null;
     const firstVisitDateEdited = Boolean(previousVisit && impression.visitedOn !== previousVisit.visited_on);
-    let firstVisitedOn = impression.visitedOn || previousVisit?.visited_on || today();
+    const firstVisitedOn = impression.visitedOn;
     const visitCountDelta = previousVisit
-      ? Math.max(0, visitCount - getVisitCount(previousVisit))
+      ? visitCount - getVisitCount(previousVisit)
       : visitCount;
     const visitEventDate = previousVisit ? today() : firstVisitedOn;
     const previousRating = ratings.find(item => item.restaurant_id === place.id && item.user_id === activeUser.id) || null;
@@ -5973,7 +5945,7 @@ function App() {
     };
 
     if (!isDemo && isOnline && !visitDaySchemaReady
-      && (visitCountDelta > 0 || firstVisitDateEdited)) {
+      && (visitCountDelta !== 0 || firstVisitDateEdited)) {
       notify('Для календарной истории выполни supabase/migrate-v30.sql в SQL Editor Supabase.');
       return false;
     }
@@ -5995,6 +5967,7 @@ function App() {
             groupIds,
             visitedOn: firstVisitedOn,
             firstVisitDateEdited,
+            expected: visitVersion(previousVisit),
             visitCount,
             visitCountDelta,
             visitEventDate,
@@ -6020,55 +5993,6 @@ function App() {
             created_at: existing?.created_at || updatedAt
           };
           return [next, ...oldVisits.filter(item => !(item.restaurant_id === place.id && item.user_id === currentUser.id))];
-        });
-        setVisitDays(old => {
-          let next = [...old];
-          if (firstVisitDateEdited && previousVisit?.visited_on) {
-            const index = next.findIndex(item => item.restaurant_id === place.id
-              && item.user_id === currentUser.id && item.visited_on === previousVisit.visited_on);
-            if (index >= 0) {
-              const current = next[index];
-              if (Number(current.visit_count || 0) <= 1) next.splice(index, 1);
-              else next[index] = { ...current, visit_count: Number(current.visit_count) - 1, offline_pending: true };
-              const target = next.find(item => item.restaurant_id === place.id
-                && item.user_id === currentUser.id && item.visited_on === firstVisitedOn);
-              if (target) next = next.map(item => item === target
-                ? { ...item, visit_count: Math.min(999, Number(item.visit_count || 0) + 1), offline_pending: true }
-                : item);
-              else next.unshift({
-                id: 'offline-date-move-' + crypto.randomUUID(), restaurant_id: place.id, user_id: currentUser.id,
-                visited_on: firstVisitedOn, visit_count: 1, created_at: updatedAt, updated_at: updatedAt, offline_pending: true
-              });
-            }
-          }
-          if (visitCountDelta > 0) {
-            const existing = next.find(item => item.restaurant_id === place.id
-              && item.user_id === currentUser.id && item.visited_on === visitEventDate);
-            if (existing) next = next.map(item => item === existing
-              ? { ...item, visit_count: Math.min(999, Number(item.visit_count || 0) + visitCountDelta), legacy_seed: false, offline_pending: true }
-              : item);
-            else next.unshift({
-              id: 'offline-day-' + crypto.randomUUID(), restaurant_id: place.id, user_id: currentUser.id,
-              visited_on: visitEventDate, visit_count: visitCountDelta, legacy_seed: false,
-              created_at: updatedAt, updated_at: updatedAt, offline_pending: true
-            });
-          } else if (visitCountDelta < 0) {
-            let remaining = Math.abs(visitCountDelta);
-            const candidates = next.filter(item => item.restaurant_id === place.id
-              && item.user_id === currentUser.id && !item.legacy_seed)
-              .sort((a, b) => String(b.visited_on).localeCompare(String(a.visited_on)));
-            for (const candidate of candidates) {
-              if (remaining <= 0) break;
-              const index = next.indexOf(candidate);
-              if (index < 0) continue;
-              const count = Math.max(1, Number(candidate.visit_count) || 1);
-              const take = Math.min(remaining, count);
-              if (take >= count) next.splice(index, 1);
-              else next[index] = { ...candidate, visit_count: count - take, offline_pending: true };
-              remaining -= take;
-            }
-          }
-          return next;
         });
         if (hasCompleteRating) {
           setRatings(oldRatings => {
@@ -6099,72 +6023,12 @@ function App() {
         }
         await logActivity([collection?.id], 'impression_saved', place, activityDetails);
       } else {
-        const { data: existingVisit, error: existingVisitError } = await supabase.from('place_visits')
-          .select('visited_on').eq('restaurant_id', place.id).eq('user_id', currentUser.id).maybeSingle();
-        if (existingVisitError) throw existingVisitError;
-        if (!firstVisitDateEdited) firstVisitedOn = existingVisit?.visited_on || firstVisitedOn;
-        activityDetails.visited_on = firstVisitedOn;
-        if (firstVisitDateEdited && previousVisit?.visited_on && visitDaySchemaReady) {
-          const { error: moveError } = await supabase.rpc('mzs_move_place_visit_day', {
-            p_operation_id: impression.visitDateMoveOperationId || crypto.randomUUID(),
-            p_restaurant_id: place.id,
-            p_from_date: previousVisit.visited_on,
-            p_to_date: firstVisitedOn
-          });
-          if (moveError) {
-            setVisitDaySchemaReady(false);
-            throw new Error('Для переноса даты выполни supabase/migrate-v30.sql в SQL Editor Supabase.');
-          }
-        }
-        const { error: visitError } = await supabase.from('place_visits').upsert({
-          restaurant_id: place.id,
-          user_id: currentUser.id,
-          visited_on: firstVisitedOn,
-          visit_count: visitCount,
-          note
-        }, { onConflict: 'restaurant_id,user_id' });
-        if (visitError) throw visitError;
-        if (visitCountDelta !== 0) {
-          if (!visitDaySchemaReady) {
-            throw new Error('Для календарной истории выполни supabase/migrate-v30.sql в SQL Editor Supabase.');
-          }
-          const rpc = visitCountDelta > 0
-            ? await supabase.rpc('mzs_record_place_visit_day', {
-                p_operation_id: impression.visitDayOperationId || crypto.randomUUID(),
-                p_restaurant_id: place.id,
-                p_visited_on: visitEventDate,
-                p_visit_count_delta: visitCountDelta
-              })
-            : await supabase.rpc('mzs_remove_place_visit_days', {
-                p_operation_id: impression.visitDayOperationId || crypto.randomUUID(),
-                p_restaurant_id: place.id,
-                p_count_delta: Math.abs(visitCountDelta)
-              });
-          if (rpc.error) {
-            setVisitDaySchemaReady(false);
-            throw new Error('Для календарной истории выполни supabase/migrate-v30.sql в SQL Editor Supabase.');
-          }
-        }
-
-        if (hasCompleteRating) {
-          const { error: ratingError } = await supabase.from('place_ratings').upsert({
-            restaurant_id: place.id,
-            user_id: currentUser.id,
-            ...scores,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'restaurant_id,user_id' });
-          if (ratingError) {
-            if (/place_ratings|schema cache|does not exist/i.test(ratingError.message || '')) {
-              setRatingSchemaReady(false);
-              throw new Error('Для оценок выполни supabase/migrate-v7.sql в Supabase SQL Editor.');
-            }
-            throw ratingError;
-          }
-        } else if (impression.clearRating) {
-          const { error: ratingError } = await supabase.from('place_ratings').delete()
-            .eq('restaurant_id', place.id).eq('user_id', currentUser.id);
-          if (ratingError) throw ratingError;
-        }
+        await saveVisit(supabase, place.id, {
+          operationId: impression.visitDayOperationId,
+          visitedOn: firstVisitedOn, visitDay: visitEventDate, visitCount, note,
+          expected: visitVersion(previousVisit), scores: hasCompleteRating ? scores : null,
+          clearRating: impression.clearRating
+        });
         if (saveSchemaReady) {
           const saves = availableGroups.map(group => ({
             collection_id: group.id, restaurant_id: place.id, user_id: currentUser.id
@@ -6175,6 +6039,57 @@ function App() {
         }
         await refreshGroup();
         await logActivity(availableGroups.map(group => group.id), 'impression_saved', place, activityDetails);
+      }
+      if (isDemo || queuedOffline) {
+        setVisitDays(old => {
+          let next = [...old];
+          if (firstVisitDateEdited && previousVisit?.visited_on) {
+            const index = next.findIndex(item => item.restaurant_id === place.id
+              && item.user_id === activeUser.id && item.visited_on === previousVisit.visited_on);
+            if (index >= 0) {
+              const current = next[index];
+              if (Number(current.visit_count || 0) <= 1) next.splice(index, 1);
+              else next[index] = { ...current, visit_count: Number(current.visit_count) - 1, offline_pending: true };
+              const target = next.find(item => item.restaurant_id === place.id
+                && item.user_id === activeUser.id && item.visited_on === firstVisitedOn);
+              if (target) next = next.map(item => item === target
+                ? { ...item, visit_count: Math.min(999, Number(item.visit_count || 0) + 1), offline_pending: true }
+                : item);
+              else next.unshift({
+                id: 'offline-date-move-' + crypto.randomUUID(), restaurant_id: place.id, user_id: activeUser.id,
+                visited_on: firstVisitedOn, visit_count: 1, created_at: updatedAt, updated_at: updatedAt, offline_pending: true
+              });
+            }
+          }
+          if (visitCountDelta > 0) {
+            const existing = next.find(item => item.restaurant_id === place.id
+              && item.user_id === activeUser.id && item.visited_on === visitEventDate);
+            if (existing) next = next.map(item => item === existing
+              ? { ...item, visit_count: Math.min(999, Number(item.visit_count || 0) + visitCountDelta), legacy_seed: false, offline_pending: true }
+              : item);
+            else next.unshift({
+              id: 'offline-day-' + crypto.randomUUID(), restaurant_id: place.id, user_id: activeUser.id,
+              visited_on: visitEventDate, visit_count: visitCountDelta, legacy_seed: false,
+              created_at: updatedAt, updated_at: updatedAt, offline_pending: true
+            });
+          } else if (visitCountDelta < 0) {
+            let remaining = Math.abs(visitCountDelta);
+            const candidates = next.filter(item => item.restaurant_id === place.id
+              && item.user_id === activeUser.id && !item.legacy_seed)
+              .sort((a, b) => String(b.visited_on).localeCompare(String(a.visited_on)));
+            for (const candidate of candidates) {
+              if (remaining <= 0) break;
+              const index = next.indexOf(candidate);
+              if (index < 0) continue;
+              const count = Math.max(1, Number(candidate.visit_count) || 1);
+              const take = Math.min(remaining, count);
+              if (take >= count) next.splice(index, 1);
+              else next[index] = { ...candidate, visit_count: count - take, offline_pending: true };
+              remaining -= take;
+            }
+          }
+          return next;
+        });
       }
       notify(queuedOffline ? 'Впечатления сохранены офлайн' : 'Впечатления сохранены');
       return true;
@@ -6277,6 +6192,7 @@ function App() {
     setBusy(true);
     try {
       if (isDemo) {
+        setVisitDays(old => old.filter(item => !(item.restaurant_id === target.id && item.user_id === activeUser.id)));
         setVisits(old => old.filter(v => !(v.restaurant_id === target.id && v.user_id === activeUser.id)));
         setRatings(old => old.filter(rating => !(rating.restaurant_id === target.id && rating.user_id === activeUser.id)));
         setPlaceFavorites(old => old.filter(item => !(item.restaurant_id === target.id && item.user_id === activeUser.id)));
@@ -6309,7 +6225,10 @@ function App() {
           setRatings(old => old.filter(item => !(item.restaurant_id === target.id && item.user_id === currentUser.id)));
           setPlaceFavorites(old => old.filter(item => !(item.restaurant_id === target.id && item.user_id === currentUser.id)));
           setPlaceCardImages(old => old.filter(item => !(item.restaurant_id === target.id && item.user_id === currentUser.id)));
-          setRestaurants(old => old.filter(item => item.id !== target.id));
+          if (collectionSaves && !collectionSaves.some(row => row.restaurant_id === target.id && row.user_id !== currentUser.id)) {
+            setRestaurants(old => old.filter(item => item.id !== target.id));
+          }
+          setCollectionSaves(old => old?.filter(row => row.restaurant_id !== target.id || row.user_id !== currentUser.id) ?? null);
           if (selectedId === target.id) setSelectedId(null);
           setPendingSyncCount(await getPendingMapChangeCount(currentUser.id));
           setOfflineSyncStatus('pending');
@@ -6323,32 +6242,7 @@ function App() {
         const imageDeleted = await deletePlaceCardImage(target, { silent: true });
         if (!imageDeleted) return;
 
-        // Remove personal data before the last save can remove the group link required by RLS.
-        const { error: visitError } = await supabase.from('place_visits').delete()
-          .eq('restaurant_id', target.id).eq('user_id', currentUser.id);
-        if (visitError) throw visitError;
-        const { error: ratingError } = await supabase.from('place_ratings').delete()
-          .eq('restaurant_id', target.id).eq('user_id', currentUser.id);
-        if (ratingError) throw ratingError;
-        if (visitDaySchemaReady) {
-          const { error: visitDayError } = await supabase.from('place_visit_days').delete()
-            .eq('restaurant_id', target.id).eq('user_id', currentUser.id);
-          if (visitDayError) throw visitDayError;
-        }
-
-        if (favoriteSchemaReady) {
-          const { error: favoriteError } = await supabase.from('place_favorites').delete()
-            .eq('restaurant_id', target.id).eq('user_id', currentUser.id);
-          if (favoriteError && /place_favorites|schema cache|does not exist|relation/i.test(favoriteError.message || '')) {
-            setFavoriteSchemaReady(false);
-          } else if (favoriteError) throw favoriteError;
-        }
-        setPlaceFavorites(old => old.filter(item => !(item.restaurant_id === target.id && item.user_id === currentUser.id)));
-
-        // A friend's save keeps the group link alive; the last unsave removes it.
-        const { error: saveError } = await supabase.from('collection_place_saves').delete()
-          .eq('restaurant_id', target.id).eq('user_id', currentUser.id);
-        if (saveError) throw saveError;
+        await deleteVisit(supabase, target.id, true);
         await logActivity(groupIds, 'place_removed', target, { personal: true });
         await refreshGroup();
       }
@@ -6356,7 +6250,7 @@ function App() {
       setDeletePlace(null); notify('Мак убран из твоей коллекции');
     } catch (err) { notify(err.message || 'Не удалось удалить место'); }
     finally { setBusy(false); }
-  }, [isDemo, isOnline, collection, currentUser, activeUser, availableGroups, visits, ratings, saveSchemaReady, favoriteSchemaReady, visitDaySchemaReady, deletePlaceCardImage, refreshGroup, logActivity, selectedId, notify]);
+  }, [isDemo, isOnline, collection, currentUser, activeUser, availableGroups, visits, ratings, saveSchemaReady, favoriteSchemaReady, visitDaySchemaReady, collectionSaves, deletePlaceCardImage, refreshGroup, logActivity, selectedId, notify]);
 
   const deleteRestaurant = useCallback(async () => {
     const target = deletePlace;
@@ -6820,7 +6714,8 @@ useEffect(() => {
       <section className="workspace">
         <div className={cx('map-view', selectedPlace && !pickMode && 'has-selected-place')} style={{ '--detail-ui-height': `${detailPanelHeight}px` }}>
           {!pickMode && <button className="mobile-list-toggle" onClick={() => setShowMobilePlaces(true)}><Layers3 size={15}/> Маки <span>{historyFilteredRestaurants.length}</span></button>}
-          <MapView restaurants={restaurants} visibleRestaurants={filteredRestaurants} visits={visits} ratings={ratings}
+          <MapView restaurants={restaurants} visibleRestaurants={filteredRestaurants} visits={visits} calendarVisits={calendarVisits} historyRequest={historyRequest}
+            onHistoryDateChange={setHistoryDate} ratings={ratings}
             members={members} favorites={placeFavorites}
             currentUserId={activeUser?.id} collectionId={collection?.id} selectedId={selectedId} onSelect={selectPlace}
             pickMode={pickMode} onPick={onMapPick} onAddPlace={() => startMapPick(EMPTY_PLACE, false)}
@@ -6836,7 +6731,8 @@ useEffect(() => {
             <button className="mobile-sheet-handle detail-sheet-handle" type="button" aria-label="Скрыть карточку мака свайпом вниз"
               onPointerDown={event => beginMobileSheetDrag(event, 'detail')} onPointerUp={finishMobileSheetDrag}
               onPointerCancel={cancelMobileSheetDrag} onClick={closeSelectedPlace}><span /></button>
-            <PlaceDetails place={selectedPlace} visits={visits} ratings={ratings} favorites={placeFavorites}
+            <PlaceDetails place={selectedPlace} visits={visits} calendarVisits={calendarVisits} historyDate={historyDate}
+              onOpenHistory={date => { setSelectedId(null); setFilter('all'); setSearch(''); setRatingFilter('all'); setHistoryRequest({ date }); }} ratings={ratings} favorites={placeFavorites}
               favoriteSchemaReady={favoriteSchemaReady} ratingSchemaReady={ratingSchemaReady}
               placeImages={placeCardImages} placeImagesSchemaReady={placeCardImagesSchemaReady} isDemo={isDemo}
               onSavePlaceImage={savePlaceCardImage} onDeletePlaceImage={deletePlaceCardImage}
@@ -6876,7 +6772,7 @@ useEffect(() => {
     {directPersonalStatsUserId && allGroupInsights && directPersonalStatsMember && <PersonalStatsPopup
       key={directPersonalStatsUserId} member={{...directPersonalStatsMember, currentUserId:activeUser?.id}}
       totalPlaces={allGroupInsights.restaurants?.length || 0}
-      restaurants={allGroupInsights.restaurants || []} visits={allGroupInsights.visits || []}
+      restaurants={allGroupInsights.restaurants || []} visits={allGroupInsights.visits || []} calendarVisits={allGroupInsights.calendarVisits || []}
       ratings={allGroupInsights.ratings || []} favorites={allGroupInsights.favorites || []}
       comparisonRatings={(allGroupInsights.ratings || []).filter(rating => rating.user_id !== directPersonalStatsUserId)}
       showingAll={true} onOpenPlace={placeId => { setDirectPersonalStatsUserId(null); openInsightPlace(placeId); }}
@@ -6895,9 +6791,9 @@ useEffect(() => {
       </div>
     </Modal>}
     {showInsights && <InsightsModal initialTab={insightsTab} collection={collection} restaurants={restaurants}
-      visits={visits} ratings={ratings} favorites={placeFavorites} members={members} currentUserId={activeUser?.id}
+      visits={visits} calendarVisits={calendarVisits} ratings={ratings} favorites={placeFavorites} members={members} currentUserId={activeUser?.id}
       events={activityEvents} activityReady={activitySchemaReady}
-      allGroupInsights={allGroupInsights} allGroupInsightsLoading={allGroupInsightsLoading}
+      allGroupInsights={allGroupInsights} allGroupInsightsLoading={allGroupInsightsLoading} allGroupInsightsError={allGroupInsightsError}
       groupsCount={availableGroups.length || 1}
       onLoadAllGroupInsights={loadAllGroupInsights} onOpenPlace={openInsightPlace} onOpenProfile={openUserProfile}
       onClose={() => setShowInsights(false)} />}
