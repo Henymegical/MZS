@@ -1274,7 +1274,7 @@ export default function MapView({
     });
     const data = visitHistoryRoute(routeVisits, categoryRestaurants);
     const routeColor = activeFilter === 'mine' ? currentUserColor
-      : activeFilter === 'friend'
+      : activeFilter === 'friend' || activeFilter === 'unvisited'
         ? members.find(member => member.user_id !== currentUserId)?.color_hex || groupColor
         : groupColor;
     if (map.getSource(sourceId)) map.getSource(sourceId).setData(data);
