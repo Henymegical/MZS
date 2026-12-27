@@ -1,3 +1,4 @@
+import { deleteVisit, saveVisit } from './visits.js';
 import { findOrCreateCatalogPlace } from './catalog-places.js';
 
 const DB_NAME = 'mzs-offline-v1';
@@ -167,40 +168,6 @@ async function runDeleteIfTableExists(client, table, filters) {
   }
 }
 
-async function recordPlaceVisitDay(client, operationId, restaurantId, visitedOn, countDelta) {
-  const delta = Math.max(0, Math.min(999, Math.floor(Number(countDelta) || 0)));
-  if (!delta) return;
-  const { error } = await client.rpc('mzs_record_place_visit_day', {
-    p_operation_id: operationId,
-    p_restaurant_id: restaurantId,
-    p_visited_on: visitedOn,
-    p_visit_count_delta: delta
-  });
-  if (error) throw error;
-}
-
-async function removePlaceVisitDays(client, operationId, restaurantId, countDelta) {
-  const delta = Math.max(0, Math.min(999, Math.floor(Number(countDelta) || 0)));
-  if (!delta) return;
-  const { error } = await client.rpc('mzs_remove_place_visit_days', {
-    p_operation_id: operationId,
-    p_restaurant_id: restaurantId,
-    p_count_delta: delta
-  });
-  if (error) throw error;
-}
-
-async function movePlaceVisitDay(client, operationId, restaurantId, fromDate, toDate) {
-  if (!fromDate || !toDate || fromDate === toDate) return;
-  const { error } = await client.rpc('mzs_move_place_visit_day', {
-    p_operation_id: operationId,
-    p_restaurant_id: restaurantId,
-    p_from_date: fromDate,
-    p_to_date: toDate
-  });
-  if (error) throw error;
-}
-
 function locationFromPlace(place) {
   return [place?.address, place?.city, place?.region].filter(value => String(value || '').trim()).join(', ');
 }
@@ -254,23 +221,6 @@ async function recordQueuedActivities(client, item, restaurantId, events) {
   }
 }
 
-async function upsertFirstVisit(client, visit, { allowDateChange = false } = {}) {
-  const { data: existing, error: lookupError } = await client.from('place_visits')
-    .select('visited_on')
-    .eq('restaurant_id', visit.restaurant_id)
-    .eq('user_id', visit.user_id)
-    .maybeSingle();
-  if (lookupError) throw lookupError;
-
-  const firstVisitedOn = allowDateChange ? visit.visited_on : existing?.visited_on || visit.visited_on;
-  const { error } = await client.from('place_visits').upsert({
-    ...visit,
-    visited_on: firstVisitedOn
-  }, { onConflict: 'restaurant_id,user_id' });
-  if (error) throw error;
-  return firstVisitedOn;
-}
-
 async function resolveQueuedRestaurantId(client, payload) {
   if (payload.restaurantSource && payload.restaurantSourceId) {
     const { data, error } = await client.from('restaurant_catalog').select('id')
@@ -313,27 +263,11 @@ async function runQueuedChange(client, item) {
       .upsert(saves, { onConflict: 'collection_id,restaurant_id,user_id', ignoreDuplicates: true });
     if (saveError) throw saveError;
 
-    if (payload.markVisited) {
-      await upsertFirstVisit(client, {
-        restaurant_id: restaurantId,
-        user_id: userId,
-        visited_on: payload.visitedOn,
-        visit_count: payload.visitCount,
-        note: payload.note || ''
-      });
-      await recordPlaceVisitDay(client, item.id, restaurantId,
-        payload.visitedOn, payload.visitCount || 1);
-    }
-    if (payload.markVisited && payload.scores) {
-      const { error: ratingError } = await client.from('place_ratings').upsert({
-        restaurant_id: restaurantId,
-        user_id: userId,
-        ...payload.scores,
-        updated_at: payload.updatedAt || new Date().toISOString()
-      }, { onConflict: 'restaurant_id,user_id' });
-      if (ratingError) throw ratingError;
-    }
-    if (payload.photoBlob) {
+    const visitSaved = payload.markVisited && await saveVisit(client, restaurantId, {
+      ...payload, operationId: item.id, addOnly: true
+    });
+    if (payload.markVisited && !visitSaved) return;
+    if (visitSaved && payload.photoBlob) {
       if (payload.photoBlob.type !== 'image/webp' || payload.photoBlob.size > 12288) {
         throw new Error('Локальное фото не прошло проверку формата или размера.');
       }
@@ -384,9 +318,7 @@ async function runQueuedChange(client, item) {
       if (storageError) throw storageError;
     }
     await runDeleteIfTableExists(client, 'place_card_images', filters);
-    await runDeleteIfTableExists(client, 'place_ratings', filters);
-    await runDeleteIfTableExists(client, 'place_visit_days', filters);
-    await runDelete(client, 'place_visits', filters);
+    await deleteVisit(client, restaurantId);
     await recordQueuedActivities(client, item, restaurantId, [{
       eventType: 'impression_saved',
       details: payload.activityDetails || {
@@ -399,29 +331,15 @@ async function runQueuedChange(client, item) {
 
   if (item.type === 'impression-save') {
     const restaurantId = await resolveQueuedRestaurantId(client, payload);
-    await upsertFirstVisit(client, {
-      restaurant_id: restaurantId,
-      user_id: userId,
-      visited_on: payload.visitedOn,
-      visit_count: payload.visitCount,
-      note: payload.note || ''
-    }, { allowDateChange: Boolean(payload.firstVisitDateEdited) });
-
-    if (payload.scores) {
-      const { error } = await client.from('place_ratings').upsert({
-        restaurant_id: restaurantId,
-        user_id: userId,
-        ...payload.scores,
-        updated_at: payload.updatedAt || new Date().toISOString()
-      }, { onConflict: 'restaurant_id,user_id' });
-      if (error) throw error;
-    } else if (payload.clearRating) {
-      await runDelete(client, 'place_ratings', {
-        restaurant_id: restaurantId,
-        user_id: userId
-      });
-    }
-
+    const expected = 'expected' in payload ? payload.expected :
+      (payload.previousFirstVisitDate ? {
+        date: payload.previousFirstVisitDate,
+        count: Number(payload.activityDetails?.visit_count_before),
+        note: payload.activityDetails?.note_changed ? undefined : payload.note || ''
+      } : null);
+    await saveVisit(client, restaurantId, {
+      ...payload, operationId: item.id, expected, visitDay: payload.visitEventDate || payload.visitedOn
+    });
     const saves = (payload.groupIds || [item.collectionId]).map(collectionId => ({
       collection_id: collectionId,
       restaurant_id: restaurantId,
@@ -430,17 +348,6 @@ async function runQueuedChange(client, item) {
     const { error: saveError } = await client.from('collection_place_saves')
       .upsert(saves, { onConflict: 'collection_id,restaurant_id,user_id', ignoreDuplicates: true });
     if (saveError) throw saveError;
-    if (payload.firstVisitDateEdited && payload.previousFirstVisitDate) {
-      await movePlaceVisitDay(client, payload.visitDateMoveOperationId || crypto.randomUUID(),
-        restaurantId, payload.previousFirstVisitDate, payload.visitedOn);
-    }
-    if (Number(payload.visitCountDelta) > 0) {
-      await recordPlaceVisitDay(client, payload.visitDayOperationId || item.id, restaurantId,
-        payload.visitEventDate || new Date().toISOString().slice(0, 10), payload.visitCountDelta);
-    } else if (Number(payload.visitCountDelta) < 0) {
-      await removePlaceVisitDays(client, payload.visitDayOperationId || item.id, restaurantId,
-        Math.abs(payload.visitCountDelta));
-    }
     await recordQueuedActivities(client, item, restaurantId, [{
       eventType: 'impression_saved',
       details: payload.activityDetails || {
@@ -524,11 +431,7 @@ async function runQueuedChange(client, item) {
       if (storageError) throw storageError;
       await runDelete(client, 'place_card_images', { restaurant_id: restaurantId, user_id: userId });
     }
-    await runDelete(client, 'place_visits', { restaurant_id: restaurantId, user_id: userId });
-    await runDeleteIfTableExists(client, 'place_visit_days', { restaurant_id: restaurantId, user_id: userId });
-    await runDelete(client, 'place_ratings', { restaurant_id: restaurantId, user_id: userId });
-    await runDeleteIfTableExists(client, 'place_favorites', { restaurant_id: restaurantId, user_id: userId });
-    await runDelete(client, 'collection_place_saves', { restaurant_id: restaurantId, user_id: userId });
+    await deleteVisit(client, restaurantId, true);
     await recordQueuedActivities(client, item, restaurantId, [{
       eventType: 'place_removed', details: { personal: true }
     }]);

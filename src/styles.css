@@ -17164,3 +17164,43 @@ body .stats-personal-backdrop .stats-personal-popup .stats-personal-charts
     opacity: .26;
   }
 }
+.visit-calendar {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  margin: 14px 0;
+  border: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 16px;
+}
+.visit-calendar h3, .visit-calendar-month {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.visit-calendar-month { justify-content: space-between; }
+.visit-calendar-month strong { text-transform: capitalize; }
+.visit-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+.visit-calendar-grid button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 36px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.visit-calendar-grid button.has-visits { background: color-mix(in srgb, #f49873 24%, transparent); }
+.visit-calendar-grid button[aria-pressed="true"] { border-color: currentColor; }
+.visit-calendar-grid button small { font-size: .65em; }
+.visit-calendar-detail { display: grid; gap: 4px; font-size: .88em; }
+.visit-calendar > .button { justify-self: start; }

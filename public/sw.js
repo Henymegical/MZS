@@ -1,4 +1,4 @@
-const CACHE_NAME = 'our-macs-shell-v56';
+const CACHE_NAME = 'our-macs-shell-v57';
 const MAP_CACHE_NAME = 'our-macs-map-tiles-v1';
 const IMAGE_CACHE_NAME = 'our-macs-place-images-v1';
 const MAX_MAP_CACHE_ITEMS = 480;
@@ -78,11 +78,12 @@ self.addEventListener('fetch', event => {
   // Previously viewed regions remain available without downloading the world.
   if (url.hostname === 'tiles.openfreemap.org') {
     event.respondWith((async () => {
-      const cache = await caches.open(MAP_CACHE_NAME);
+      const cache = await caches.open(MAP_CACHE_NAME).catch(() => null);
+      if (!cache) return fetch(request);
       const cached = await cache.match(request);
       const update = fetch(request).then(async response => {
         if (response && (response.ok || response.type === 'opaque')) {
-          await putWithLimit(MAP_CACHE_NAME, request, response.clone(), MAX_MAP_CACHE_ITEMS);
+          await putWithLimit(MAP_CACHE_NAME, request, response.clone(), MAX_MAP_CACHE_ITEMS).catch(() => {});
         }
         return response;
       }).catch(() => cached || new Response('', { status: 504, statusText: 'Offline map tile unavailable' }));
@@ -101,11 +102,12 @@ self.addEventListener('fetch', event => {
     && url.pathname.includes('/storage/v1/object/')
     && request.destination === 'image') {
     event.respondWith((async () => {
-      const cache = await caches.open(IMAGE_CACHE_NAME);
+      const cache = await caches.open(IMAGE_CACHE_NAME).catch(() => null);
+      if (!cache) return fetch(request);
       const cached = await cache.match(request);
       const update = fetch(request).then(async response => {
         if (response?.ok || response?.type === 'opaque') {
-          await putWithLimit(IMAGE_CACHE_NAME, request, response.clone(), MAX_IMAGE_CACHE_ITEMS);
+          await putWithLimit(IMAGE_CACHE_NAME, request, response.clone(), MAX_IMAGE_CACHE_ITEMS).catch(() => {});
         }
         return response;
       }).catch(() => cached || new Response('', { status: 504, statusText: 'Offline image unavailable' }));
@@ -122,7 +124,8 @@ self.addEventListener('fetch', event => {
   if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
 
   event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    if (!cache) return fetch(request);
     const cached = await cache.match(request);
 
     // Always try the network first for document navigations. A current HTML
@@ -131,7 +134,7 @@ self.addEventListener('fetch', event => {
       try {
         const response = await fetch(request, { cache: 'no-store' });
         if (response.ok) {
-          await cache.put(new Request(new URL('/index.html', self.location.origin)), response.clone());
+          await cache.put(new Request(new URL('/index.html', self.location.origin)), response.clone()).catch(() => {});
           return response;
         }
       } catch {
@@ -152,7 +155,7 @@ self.addEventListener('fetch', event => {
         request.destination === 'style') {
       try {
         const response = await fetch(request);
-        if (response.ok) await cache.put(request, response.clone());
+        if (response.ok) await cache.put(request, response.clone()).catch(() => {});
         return response;
       } catch {
         return cached || new Response('', { status: 504, statusText: 'App asset unavailable' });
