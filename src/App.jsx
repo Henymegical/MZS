@@ -1905,7 +1905,8 @@ function PlaceDetails({
       </div>
 
       <VisitCalendar key={place.id} days={calendarVisits.filter(row => row.restaurant_id === place.id)}
-        members={members} total={totalVisitCount} historyDate={historyDate} onOpenHistory={onOpenHistory}/>
+        members={members} getMemberColor={personColor} total={totalVisitCount}
+        historyDate={historyDate} onOpenHistory={onOpenHistory}/>
       <div className="detail-coords"><MapPin size={12}/> {Number(place.lat).toFixed(4)}, {Number(place.lng).toFixed(4)}</div>
     </div>
   </div>;

@@ -6,7 +6,16 @@ const monthFormat = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'num
 const dayFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
 const weekDays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
-export default function VisitCalendar({ days, members, total, historyDate, onOpenHistory }) {
+function visitDayBackground(colors) {
+  const tints = colors.map(color => `color-mix(in srgb, ${color} 34%, transparent)`);
+  if (tints.length < 2) return tints[0];
+  const stops = tints.map((tint, index) =>
+    `${tint} ${index * 100 / tints.length}% ${(index + 1) * 100 / tints.length}%`
+  );
+  return `linear-gradient(to right, ${stops.join(', ')})`;
+}
+
+export default function VisitCalendar({ days, members, getMemberColor, total, historyDate, onOpenHistory }) {
   const [pickedDate, setPickedDate] = useState('');
   const newest = days.reduce((latest, row) => row.visited_on > latest ? row.visited_on : latest, '');
   const selected = pickedDate || historyDate || newest || dateKey(new Date());
@@ -16,6 +25,7 @@ export default function VisitCalendar({ days, members, total, historyDate, onOpe
   const firstDay = new Date(year, monthNumber - 1, 1, 12);
   const lastDay = new Date(year, monthNumber, 0).getDate();
   const start = (firstDay.getDay() + 6) % 7;
+  const membersById = new Map(members.map(member => [member.user_id, member]));
   const byDate = new Map();
   for (const row of days) {
     const entries = byDate.get(row.visited_on) || [];
@@ -39,8 +49,13 @@ export default function VisitCalendar({ days, members, total, historyDate, onOpe
       {Array.from({ length: start }, (_, i) => <span key={'blank-' + i}/>)}
       {Array.from({ length: lastDay }, (_, i) => {
         const key = visible + '-' + String(i + 1).padStart(2, '0');
-        const totalForDay = count(byDate.get(key));
+        const rows = byDate.get(key) || [];
+        const totalForDay = count(rows);
+        const colors = [...new Set(rows.map(({ user_id }) =>
+          getMemberColor(membersById.get(user_id) || { user_id })
+        ))];
         return <button type="button" key={key} className={totalForDay ? 'has-visits' : ''}
+          style={totalForDay ? { '--visit-day-background': visitDayBackground(colors) } : undefined}
           aria-pressed={key === selected}
           aria-label={dayFormat.format(new Date(key + 'T12:00:00')) + ', посещений: ' + totalForDay}
           onClick={() => setPickedDate(key)}>
@@ -53,7 +68,7 @@ export default function VisitCalendar({ days, members, total, historyDate, onOpe
     <div className="visit-calendar-detail" aria-live="polite">
       <b>{dayFormat.format(new Date(selected + 'T12:00:00'))}</b>
       {selectedRows.length ? selectedRows.map(row => <span key={row.user_id}>
-        {members.find(member => member.user_id === row.user_id)?.display_name || 'Участник'} · {row.visit_count || 1}
+        {membersById.get(row.user_id)?.display_name || 'Участник'} · {row.visit_count || 1}
       </span>) : <span>На эту дату визитов нет</span>}
       {missed > 0 && <span className="visit-calendar-undated">Без точной даты · {missed}</span>}
     </div>
