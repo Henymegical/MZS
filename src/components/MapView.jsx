@@ -1086,6 +1086,8 @@ export default function MapView({
     setHistoryValue(day);
   }, [historyRequest]);
   const activeHistoryDay = Math.min(historyMax, Math.max(historyMin, historyValue ?? historyMax));
+  const historyRangeMax = Math.max(historyMin + 1, historyMax);
+  const historyProgress = (activeHistoryDay - historyMin) / (historyRangeMax - historyMin) * 100;
   const historyPlaceIds = useMemo(() => {
     if (!showHistory) return null;
     const visibleVisitedIds = new Set(historyRecords.filter(visit =>
@@ -1539,8 +1541,9 @@ export default function MapView({
             <span>{historyDisplayDate(historyMax)}</span>
           </div>
           {historyRecords.length ? <input className="mzs-map-history-range" type="range"
-            min={historyMin} max={Math.max(historyMin + 1, historyMax)} step="1"
+            min={historyMin} max={historyRangeMax} step="1"
             value={activeHistoryDay} onChange={event => setHistoryValue(Number(event.target.value))}
+            style={{ '--history-progress': `${historyProgress}%` }}
             aria-label="Перемотка истории посещений"/> : <small>Для этого фильтра пока нет дат посещений.</small>}
           {historyRecords.length > 0 && <small>За этот день · {historyRecords.reduce((sum, row) =>
             Math.floor(Date.parse(row.visited_on + 'T00:00:00Z') / 86400000) === activeHistoryDay

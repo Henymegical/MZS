@@ -2887,16 +2887,6 @@ body { color-scheme: dark; background: #0b0d12; }
 }
 
 
-/* Show whose rating is represented beside the restaurant score. */
-.redesigned-app .restaurant-row-rating-source {
-  color: #858e99;
-  font-size: 7px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-
 /* One shared MZS artwork is used everywhere, including auth, setup, forms and app chrome. */
 .fries-mark.mzs-mark {
   display: block !important;
@@ -10276,6 +10266,12 @@ body { color-scheme: dark; background: #0b0d12; }
 
 
 /* v60 — compact map tools with shared filters. */
+.redesigned-app {
+  --map-control-accent: #e6a394;
+}
+.redesigned-app.holiday-theme {
+  --map-control-accent: #a9d8fa;
+}
 .redesigned-app .sidebar .map-tools-slot { margin: 0 0 8px; }
 .redesigned-app .sidebar .mzs-map-tools-inline { display:grid; gap:5px; }
 .redesigned-app .sidebar .mzs-map-tools-inline .map-feature-toolbar {
@@ -10293,8 +10289,9 @@ body { color-scheme: dark; background: #0b0d12; }
 }
 .redesigned-app .sidebar .mzs-map-tools-inline .map-feature-button svg { width:14px; height:14px; flex:0 0 14px; }
 .redesigned-app .sidebar .mzs-map-tools-inline .map-feature-button.active {
-  color:#ededed; border-color:#808080;
-  background:#383838;
+  color:color-mix(in srgb, var(--map-control-accent) 48%, white);
+  border-color:color-mix(in srgb, var(--map-control-accent) 38%, transparent);
+  background:color-mix(in srgb, var(--map-control-accent) 15%, transparent);
 }
 .redesigned-app .sidebar .mzs-map-tools-inline .map-feature-button.active svg {
   color:inherit;
@@ -10321,8 +10318,56 @@ body { color-scheme: dark; background: #0b0d12; }
   display:flex; align-items:center; justify-content:space-between; gap:9px;
   color:#8793a4; font-size:8px; font-variant-numeric:tabular-nums;
 }
-.redesigned-app .mzs-map-timeline-labels b { color:#ededed; font-size:10px; font-weight:750; }
-.redesigned-app .mzs-map-timeline .mzs-map-history-range { width:100%; height:18px; margin:0; accent-color:#a8a8a8; }
+.redesigned-app .mzs-map-timeline-labels b {
+  color:color-mix(in srgb, var(--map-control-accent) 35%, white);
+  font-size:10px;
+  font-weight:750;
+}
+.redesigned-app .mzs-map-timeline .mzs-map-history-range {
+  --history-thumb-size: 12px;
+  --history-track-height: 4px;
+  --history-track-color: #536073;
+  appearance:none;
+  width:100%;
+  height:24px;
+  margin:0;
+  padding:0;
+  border:0;
+  border-radius:4px;
+  box-shadow:none;
+  background:linear-gradient(to right,
+    var(--map-control-accent) var(--history-progress),
+    var(--history-track-color) var(--history-progress)
+  ) center / calc(100% - var(--history-thumb-size)) var(--history-track-height) no-repeat;
+}
+.redesigned-app .mzs-map-timeline .mzs-map-history-range:focus-visible {
+  outline:1px solid var(--map-control-accent);
+  outline-offset:0;
+}
+.mzs-map-timeline .mzs-map-history-range::-webkit-slider-runnable-track {
+  height:var(--history-track-height);
+  background:transparent;
+}
+.mzs-map-timeline .mzs-map-history-range::-webkit-slider-thumb {
+  appearance:none;
+  width:var(--history-thumb-size);
+  height:var(--history-thumb-size);
+  margin-top:calc((var(--history-track-height) - var(--history-thumb-size)) / 2);
+  border:0;
+  border-radius:50%;
+  background:var(--map-control-accent);
+}
+.mzs-map-timeline .mzs-map-history-range::-moz-range-track {
+  height:var(--history-track-height);
+  background:transparent;
+}
+.mzs-map-timeline .mzs-map-history-range::-moz-range-thumb {
+  width:var(--history-thumb-size);
+  height:var(--history-thumb-size);
+  border:0;
+  border-radius:50%;
+  background:var(--map-control-accent);
+}
 .redesigned-app .mzs-map-timeline > small { color:#929dad; font-size:8px; }
 @media (max-width:760px) {
   .redesigned-app .mzs-map-timeline {
