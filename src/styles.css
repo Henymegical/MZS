@@ -17317,3 +17317,11 @@ body .stats-personal-backdrop .stats-personal-popup .stats-personal-charts
 }
 .visit-calendar-undated { opacity: .75; }
 .visit-calendar > .button { justify-self: start; font-size: .71rem; padding: 6px 9px; }
+
+
+/* v0.2.2 — hide the map history timeline on phones while a place card is open. */
+@media (max-width: 760px) {
+  .redesigned-app.place-card-open .mzs-map-timeline {
+    display: none !important;
+  }
+}
