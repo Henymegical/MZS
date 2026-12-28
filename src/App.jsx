@@ -32,8 +32,8 @@ const today = () => {
 };
 // This only controls visibility of the admin entry; every API still enforces the server-side allowlist.
 const ADMIN_PANEL_UI_USER_IDS = new Set(['c0ee6761-5087-463f-a737-f99075a181e1']);
-// Public release stays in the 0.1 line; the last digit tracks small maintenance updates.
-const APP_DISPLAY_VERSION = '0.2.1';
+// Version shown on the app loading screen.
+const APP_DISPLAY_VERSION = '0.2.2';
 const SIGNUP_NAME_EXAMPLES = ['Саша', 'Макс', 'Лера', 'Миша', 'Даша', 'Кирилл', 'Аня', 'Никита'];
 
 const WINTER_GARLAND_LIGHTS = [
